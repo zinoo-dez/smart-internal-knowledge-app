@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ShieldCheck,
   Download,
@@ -26,8 +26,18 @@ export default function AuditLogsPage() {
   const [selectedAction, setSelectedAction] = useState<string>('ALL');
   const [currentPage, setCurrentPage] = useState(1);
   const [selectedLog, setSelectedLog] = useState<AuditLogItem | null>(null);
+  const isMountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const loadLogs = async (page = 1) => {
+    const seq = ++loadSeqRef.current;
     setIsLoading(true);
     try {
       const res = await fetchAuditLogs({
@@ -36,12 +46,15 @@ export default function AuditLogsPage() {
         action: selectedAction === 'ALL' ? undefined : selectedAction,
         search: searchTerm.trim() || undefined,
       });
+      if (!isMountedRef.current || seq !== loadSeqRef.current) return;
       setData(res);
       setCurrentPage(page);
     } catch (err) {
       console.error('Failed to load audit logs:', err);
     } finally {
-      setIsLoading(false);
+      if (isMountedRef.current && seq === loadSeqRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -57,24 +70,32 @@ export default function AuditLogsPage() {
   const handleExportCsv = async () => {
     setIsExporting(true);
     setExportError(null);
+    let objectUrl: string | null = null;
+    let link: HTMLAnchorElement | null = null;
     try {
       const { blob, filename } = await exportAuditLogsCsv({
         action: selectedAction === 'ALL' ? undefined : selectedAction,
         search: searchTerm.trim() || undefined,
       });
-      const objectUrl = URL.createObjectURL(blob);
-      const link = document.createElement('a');
+      objectUrl = URL.createObjectURL(blob);
+      link = document.createElement('a');
       link.href = objectUrl;
       link.download = filename;
       document.body.appendChild(link);
       link.click();
-      link.remove();
-      URL.revokeObjectURL(objectUrl);
     } catch (err) {
       console.error('Failed to export audit logs CSV:', err);
-      setExportError('Failed to export compliance CSV. Please verify your session and retry.');
+      if (isMountedRef.current) {
+        setExportError('Failed to export compliance CSV. Please verify your session and retry.');
+      }
     } finally {
-      setIsExporting(false);
+      link?.remove();
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+      if (isMountedRef.current) {
+        setIsExporting(false);
+      }
     }
   };
 

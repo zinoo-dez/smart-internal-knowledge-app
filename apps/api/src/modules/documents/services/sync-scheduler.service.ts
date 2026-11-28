@@ -10,13 +10,24 @@ import { NotionConnector } from '../connectors/notion.connector';
 @Injectable()
 export class SyncSchedulerService {
   private readonly logger = new Logger(SyncSchedulerService.name);
-  private lastCronRun: string | null = null;
+  private readonly lastCronRunByOrg = new Map<string, string>();
+  private readonly MAX_SCHEDULER_ORGS = 5000;
   private readonly cronSchedule = '0 2 * * *'; // Nightly at 2:00 AM UTC
 
   constructor(
     private readonly prisma: PrismaService,
     private readonly notionConnector: NotionConnector,
   ) {}
+
+  private setLastCronRun(organizationId: string, isoTimestamp: string): void {
+    this.lastCronRunByOrg.delete(organizationId);
+    this.lastCronRunByOrg.set(organizationId, isoTimestamp);
+    while (this.lastCronRunByOrg.size > this.MAX_SCHEDULER_ORGS) {
+      const oldestKey = this.lastCronRunByOrg.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.lastCronRunByOrg.delete(oldestKey);
+    }
+  }
 
   async getScheduleStatus(tenant: TenantContext): Promise<ConnectorScheduleStatus> {
     const orgId = tenant.organizationId;
@@ -38,7 +49,7 @@ export class SyncSchedulerService {
     return {
       enabled: true,
       cronSchedule: this.cronSchedule,
-      lastRunAt: this.lastCronRun ?? undefined,
+      lastRunAt: this.lastCronRunByOrg.get(orgId),
       nextRunAt: nextRun.toISOString(),
       staleDocumentsCount: staleCount,
     };
@@ -71,7 +82,7 @@ export class SyncSchedulerService {
     }
 
     const scheduleStatus = await this.getScheduleStatus(tenant);
-    this.lastCronRun = new Date().toISOString();
+    this.setLastCronRun(orgId, new Date().toISOString());
 
     return {
       success: true,

@@ -15,32 +15,62 @@ interface CachedTenantTier {
 @Injectable()
 export class BillingService {
   private readonly logger = new Logger(BillingService.name);
-  // Short-lived TTL write-through cache backed by Organization.subscriptionTier in PostgreSQL
+  // Short-lived TTL write-through LRU cache backed by Organization.subscriptionTier in PostgreSQL
   private readonly tenantTiers = new Map<string, CachedTenantTier>();
   private readonly TIER_CACHE_TTL_MS = 60_000;
+  private readonly MAX_TIER_CACHE_ENTRIES = 5000;
 
   constructor(private readonly prisma: PrismaService) {}
 
+  private writeTierCache(organizationId: string, tier: SubscriptionTier): void {
+    const now = Date.now();
+    this.tenantTiers.delete(organizationId);
+    this.tenantTiers.set(organizationId, {
+      tier,
+      expiresAtMs: now + this.TIER_CACHE_TTL_MS,
+    });
+
+    if (this.tenantTiers.size > this.MAX_TIER_CACHE_ENTRIES) {
+      for (const [key, value] of this.tenantTiers.entries()) {
+        if (value.expiresAtMs <= now) {
+          this.tenantTiers.delete(key);
+        }
+      }
+      while (this.tenantTiers.size > this.MAX_TIER_CACHE_ENTRIES) {
+        const oldestKey = this.tenantTiers.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.tenantTiers.delete(oldestKey);
+      }
+    }
+  }
+
   public getTenantTier(organizationId: string): SubscriptionTier {
     const entry = this.tenantTiers.get(organizationId);
-    if (entry && entry.expiresAtMs > Date.now()) {
-      return entry.tier;
+    if (entry) {
+      if (entry.expiresAtMs > Date.now()) {
+        this.tenantTiers.delete(organizationId);
+        this.tenantTiers.set(organizationId, entry);
+        return entry.tier;
+      }
+      this.tenantTiers.delete(organizationId);
     }
     return SubscriptionTier.PRO;
   }
 
   public setTenantTier(organizationId: string, tier: SubscriptionTier): void {
-    this.tenantTiers.set(organizationId, {
-      tier,
-      expiresAtMs: Date.now() + this.TIER_CACHE_TTL_MS,
-    });
+    this.writeTierCache(organizationId, tier);
     this.logger.log(`Tenant ${organizationId} subscription updated to: ${tier}`);
   }
 
   private async resolvePersistedTier(organizationId: string): Promise<SubscriptionTier> {
     const cached = this.tenantTiers.get(organizationId);
-    if (cached && cached.expiresAtMs > Date.now()) {
-      return cached.tier;
+    if (cached) {
+      if (cached.expiresAtMs > Date.now()) {
+        this.tenantTiers.delete(organizationId);
+        this.tenantTiers.set(organizationId, cached);
+        return cached.tier;
+      }
+      this.tenantTiers.delete(organizationId);
     }
 
     try {
@@ -60,10 +90,7 @@ export class BillingService {
         Object.values(SubscriptionTier).includes(org.subscriptionTier as SubscriptionTier)
       ) {
         const tier = org.subscriptionTier as SubscriptionTier;
-        this.tenantTiers.set(organizationId, {
-          tier,
-          expiresAtMs: Date.now() + this.TIER_CACHE_TTL_MS,
-        });
+        this.writeTierCache(organizationId, tier);
         return tier;
       }
     } catch {

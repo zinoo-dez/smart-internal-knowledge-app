@@ -19,10 +19,26 @@ export interface NotionSyncResult {
 @Injectable()
 export class NotionConnector {
   private readonly logger = new Logger(NotionConnector.name);
-  private lastSyncTime: string | null = null;
-  private syncedCount = 0;
+  private readonly tenantStats = new Map<string, { lastSyncTime: string; syncedCount: number }>();
+  private readonly MAX_TENANT_STATS = 5000;
+  private lastUpdatedOrgId: string | null = null;
 
   constructor(private readonly documentsService: DocumentsService) {}
+
+  private recordTenantSync(organizationId: string): void {
+    const prev = this.tenantStats.get(organizationId);
+    this.tenantStats.delete(organizationId);
+    this.tenantStats.set(organizationId, {
+      lastSyncTime: new Date().toISOString(),
+      syncedCount: (prev?.syncedCount ?? 0) + 1,
+    });
+    this.lastUpdatedOrgId = organizationId;
+    while (this.tenantStats.size > this.MAX_TENANT_STATS) {
+      const oldestKey = this.tenantStats.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.tenantStats.delete(oldestKey);
+    }
+  }
 
   async syncPage(
     tenant: TenantContext,
@@ -64,8 +80,7 @@ export class NotionConnector {
       },
     );
 
-    this.lastSyncTime = new Date().toISOString();
-    this.syncedCount += 1;
+    this.recordTenantSync(tenant.organizationId);
 
     return {
       success: true,
@@ -76,11 +91,13 @@ export class NotionConnector {
     };
   }
 
-  getStatus() {
+  getStatus(organizationId?: string) {
+    const resolvedOrg = organizationId ?? this.lastUpdatedOrgId;
+    const stats = resolvedOrg ? this.tenantStats.get(resolvedOrg) : undefined;
     return {
       status: 'CONNECTED' as const,
-      lastSync: this.lastSyncTime ?? undefined,
-      syncedPagesCount: this.syncedCount,
+      lastSync: stats?.lastSyncTime,
+      syncedPagesCount: stats?.syncedCount ?? 0,
     };
   }
 }

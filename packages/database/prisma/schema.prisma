@@ -132,6 +132,9 @@ model Document {
   chunks         DocumentChunk[]
 
   @@index([organizationId, status])
+  @@index([organizationId, createdAt])
+  @@index([organizationId, department])
+  @@index([organizationId, updatedAt])
   @@map("documents")
 }
 
@@ -153,6 +156,7 @@ model DocumentChunk {
   @@index([organizationId])
   @@index([organizationId, department])
   @@index([documentId])
+  @@index([documentId, chunkIndex])
   @@map("document_chunks")
 }
 
@@ -203,6 +207,7 @@ model Feedback {
 
   @@index([organizationId])
   @@index([queryLogId])
+  @@index([queryLogId, userId])
   @@map("feedbacks")
 }
 
@@ -238,6 +243,7 @@ model AuditLog {
   user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([organizationId, createdAt])
+  @@index([organizationId, action])
   @@map("audit_logs")
 }
 

@@ -51,8 +51,9 @@ export class ModelRouterService {
   private readonly DEFAULT_HOURLY_TOKEN_LIMIT = 500000;
   private readonly MAX_LEDGER_ENTRIES = 5000;
 
-  // Stateful per-provider half-open circuit breaker registry
+  // Stateful per-provider half-open circuit breaker registry (bounded LRU)
   private readonly circuitStates = new Map<string, ProviderCircuitSnapshot>();
+  private readonly MAX_CIRCUIT_ENTRIES = 50;
   public readonly CIRCUIT_FAILURE_THRESHOLD =
     Number(process.env.LLM_CIRCUIT_FAILURE_THRESHOLD) || 3;
   public readonly CIRCUIT_COOLDOWN_MS =
@@ -241,6 +242,16 @@ export class ModelRouterService {
     this.circuitStates.clear();
   }
 
+  private setCircuitState(key: string, snapshot: ProviderCircuitSnapshot): void {
+    this.circuitStates.delete(key);
+    this.circuitStates.set(key, snapshot);
+    while (this.circuitStates.size > this.MAX_CIRCUIT_ENTRIES) {
+      const oldestKey = this.circuitStates.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.circuitStates.delete(oldestKey);
+    }
+  }
+
   public isProviderAvailable(provider: string, now: number = Date.now()): boolean {
     const key = provider.toUpperCase();
     const record = this.circuitStates.get(key);
@@ -251,7 +262,7 @@ export class ModelRouterService {
     // OPEN state: check if cooldown window has elapsed to transition into HALF_OPEN probe
     if (now - record.openedAt >= this.CIRCUIT_COOLDOWN_MS) {
       record.state = 'HALF_OPEN';
-      this.circuitStates.set(key, record);
+      this.setCircuitState(key, record);
       this.logger.log(`Circuit breaker for ${key} entering HALF_OPEN probe state.`);
       return true;
     }
@@ -265,7 +276,7 @@ export class ModelRouterService {
     if (previous && previous.state !== 'CLOSED') {
       this.logger.log(`Circuit breaker for ${key} recovered -> CLOSED.`);
     }
-    this.circuitStates.set(key, { state: 'CLOSED', failures: 0, openedAt: 0 });
+    this.setCircuitState(key, { state: 'CLOSED', failures: 0, openedAt: 0 });
   }
 
   public recordProviderFailure(
@@ -291,7 +302,7 @@ export class ModelRouterService {
       lastError: errorMessage,
     };
 
-    this.circuitStates.set(key, updated);
+    this.setCircuitState(key, updated);
     if (shouldOpen) {
       this.logger.warn(
         `Circuit breaker OPENED for ${key} after ${failures} failure(s) (cooldown ${this.CIRCUIT_COOLDOWN_MS}ms): ${errorMessage || 'unknown error'}`,
@@ -433,27 +444,32 @@ export class ModelRouterService {
 
       if (model) {
         const { controller, cleanup } = this.createTimeoutController(timeoutMs);
+        let onAbort: (() => void) | undefined;
         try {
           const systemMessage =
             systemPrompt instanceof SystemMessage
               ? systemPrompt
               : this.buildProviderSystemMessage(systemPrompt, activeProvider);
 
-          const invokePromise = model.invoke(
+          const invokePromise: Promise<any> = model.invoke(
             [systemMessage, new HumanMessage(userPrompt)],
             { signal: controller.signal },
           );
+          // Prevent unhandled rejection if timeoutPromise wins before the aborted SDK call settles
+          void invokePromise.catch(() => undefined);
+
           const timeoutPromise = new Promise<never>((_, reject) => {
-            controller.signal.addEventListener(
-              'abort',
-              () =>
-                reject(
-                  controller.signal.reason instanceof Error
-                    ? controller.signal.reason
-                    : new Error(`Provider ${activeProvider} timed out after ${timeoutMs}ms`),
-                ),
-              { once: true },
-            );
+            onAbort = () =>
+              reject(
+                controller.signal.reason instanceof Error
+                  ? controller.signal.reason
+                  : new Error(`Provider ${activeProvider} timed out after ${timeoutMs}ms`),
+              );
+            if (controller.signal.aborted) {
+              onAbort();
+              return;
+            }
+            controller.signal.addEventListener('abort', onAbort, { once: true });
           });
 
           const response = await Promise.race([invokePromise, timeoutPromise]);
@@ -475,6 +491,9 @@ export class ModelRouterService {
             `Circuit breaker: ${activeProvider} invocation failed (${error.message}). Failing over to next provider.`,
           );
         } finally {
+          if (onAbort) {
+            controller.signal.removeEventListener('abort', onAbort);
+          }
           cleanup();
         }
       }
@@ -585,18 +604,28 @@ export class ModelRouterService {
     const now = Date.now();
     const hourWindowMs = 3600000;
 
-    // Periodic expired entry eviction to cap memory footprint
+    // Periodic expired entry eviction + hard LRU cap to prevent unbounded memory growth under burst traffic
     if (this.tokenUsageLedger.size >= this.MAX_LEDGER_ENTRIES) {
       for (const [k, rec] of this.tokenUsageLedger.entries()) {
         if (now > rec.resetAt) {
           this.tokenUsageLedger.delete(k);
         }
       }
+      while (this.tokenUsageLedger.size >= this.MAX_LEDGER_ENTRIES) {
+        const oldestKey = this.tokenUsageLedger.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.tokenUsageLedger.delete(oldestKey);
+      }
     }
 
     let record = this.tokenUsageLedger.get(key);
     if (!record || now > record.resetAt) {
       record = { used: 0, resetAt: now + hourWindowMs };
+      this.tokenUsageLedger.delete(key);
+      this.tokenUsageLedger.set(key, record);
+    } else {
+      // Refresh LRU recency
+      this.tokenUsageLedger.delete(key);
       this.tokenUsageLedger.set(key, record);
     }
 

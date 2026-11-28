@@ -374,6 +374,7 @@ export class GroundingEvaluatorService {
         ? this.modelRouter.createTimeoutController(timeoutMs)
         : null;
 
+    let onAbort: (() => void) | undefined;
     try {
       const runJudge = async () => {
         if (typeof model.withStructuredOutput === 'function') {
@@ -391,15 +392,17 @@ export class GroundingEvaluatorService {
       };
 
       const judgePromise = runJudge();
+      void judgePromise.catch(() => undefined);
       const result = timeoutCtx
         ? await Promise.race([
             judgePromise,
             new Promise<never>((_, reject) => {
-              timeoutCtx.controller.signal.addEventListener(
-                'abort',
-                () => reject(new Error('LLM-as-a-Judge timed out after 6000ms')),
-                { once: true },
-              );
+              onAbort = () => reject(new Error('LLM-as-a-Judge timed out after 6000ms'));
+              if (timeoutCtx.controller.signal.aborted) {
+                onAbort();
+                return;
+              }
+              timeoutCtx.controller.signal.addEventListener('abort', onAbort, { once: true });
             }),
           ])
         : await judgePromise;
@@ -416,6 +419,9 @@ export class GroundingEvaluatorService {
       this.logger.debug(`LLM faithfulness judge skipped: ${(err as Error).message}`);
       return null;
     } finally {
+      if (timeoutCtx && onAbort) {
+        timeoutCtx.controller.signal.removeEventListener('abort', onAbort);
+      }
       timeoutCtx?.cleanup();
     }
   }

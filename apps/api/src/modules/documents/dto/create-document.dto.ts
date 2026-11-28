@@ -16,6 +16,7 @@ export class CreateDocumentDto implements IngestDocumentRequest {
 
   @IsString()
   @IsNotEmpty()
+  @MaxLength(500000)
   content!: string;
 
   @IsOptional()

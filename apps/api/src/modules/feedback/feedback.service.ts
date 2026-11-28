@@ -43,6 +43,39 @@ export class FeedbackService {
       throw new ForbiddenException('Cannot submit feedback for queries outside your organization');
     }
 
+    // Idempotency guard: prevent duplicate feedback spam by the same user on the same queryLogId
+    const feedbackRepo = this.prisma.client.feedback as unknown as {
+      findFirst?: (args: {
+        where: { queryLogId: string; userId: string; organizationId: string };
+      }) => Promise<{ id: string } | null>;
+      update?: (args: {
+        where: { id: string };
+        data: { type: unknown; comment?: string };
+      }) => Promise<{ id: string }>;
+      create: typeof this.prisma.client.feedback.create;
+    };
+
+    if (typeof feedbackRepo.findFirst === 'function' && typeof feedbackRepo.update === 'function') {
+      const existing = await feedbackRepo.findFirst({
+        where: {
+          queryLogId: dto.queryLogId,
+          userId: tenant.userId,
+          organizationId: tenant.organizationId,
+        },
+      });
+      if (existing) {
+        const updated = await feedbackRepo.update({
+          where: { id: existing.id },
+          data: {
+            type: dto.feedbackType as unknown as any,
+            comment: dto.comment,
+          },
+        });
+        this.logger.log(`Feedback updated (idempotent): ${dto.feedbackType} for log ${dto.queryLogId}`);
+        return { success: true, feedbackId: updated.id };
+      }
+    }
+
     const feedback = await this.prisma.client.feedback.create({
       data: {
         queryLogId: dto.queryLogId,

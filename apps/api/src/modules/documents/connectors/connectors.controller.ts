@@ -34,9 +34,9 @@ export class ConnectorsController {
   async getStatus(@CurrentTenant() tenant: TenantContext): Promise<ConnectorStatusResponse> {
     const schedule = await this.syncScheduler.getScheduleStatus(tenant);
     return {
-      notion: this.notionConnector.getStatus(),
-      confluence: this.confluenceConnector.getStatus(),
-      slack: this.slackConnector.getStatus(),
+      notion: this.notionConnector.getStatus(tenant.organizationId),
+      confluence: this.confluenceConnector.getStatus(tenant.organizationId),
+      slack: this.slackConnector.getStatus(tenant.organizationId),
       schedule,
     };
   }

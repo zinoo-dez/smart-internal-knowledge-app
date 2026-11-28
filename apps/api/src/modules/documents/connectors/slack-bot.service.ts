@@ -23,6 +23,9 @@ import { AuditLogService } from '../../audit/audit-log.service';
 @Injectable()
 export class SlackBotService {
   private readonly logger = new Logger(SlackBotService.name);
+  private readonly MAX_CONCURRENT_MENTIONS = 10;
+  private readonly SLACK_API_TIMEOUT_MS = 10_000;
+  private activeMentionTasks = 0;
 
   constructor(
     @Inject(forwardRef(() => RagAgentService))
@@ -112,13 +115,23 @@ export class SlackBotService {
       if (event.type === 'app_mention') {
         const cleanedQuery = this.cleanUserQuery(event.text);
 
+        if (this.activeMentionTasks >= this.MAX_CONCURRENT_MENTIONS) {
+          this.logger.warn(
+            `Slack app_mention concurrency cap (${this.MAX_CONCURRENT_MENTIONS}) reached; shedding overflow event.`,
+          );
+          return { ok: true, message: 'App mention deferred due to high concurrency' };
+        }
+
         // Offload RAG answering asynchronously to satisfy Slack's 3-second timeout SLA
+        this.activeMentionTasks += 1;
         setImmediate(async () => {
           try {
             await this.processAppMention(event, cleanedQuery);
           } catch (err: unknown) {
             const error = err as Error;
             this.logger.error(`Error processing Slack app_mention: ${error.message}`);
+          } finally {
+            this.activeMentionTasks = Math.max(0, this.activeMentionTasks - 1);
           }
         });
 
@@ -344,6 +357,8 @@ export class SlackBotService {
       return;
     }
 
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.SLACK_API_TIMEOUT_MS);
     try {
       const response = await fetch('https://slack.com/api/chat.postMessage', {
         method: 'POST',
@@ -352,6 +367,7 @@ export class SlackBotService {
           Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify(message),
+        signal: controller.signal,
       });
 
       const data = await response.json();
@@ -361,6 +377,8 @@ export class SlackBotService {
     } catch (err: unknown) {
       const error = err as Error;
       this.logger.error(`Failed to post message to Slack API: ${error.message}`);
+    } finally {
+      clearTimeout(timer);
     }
   }
 }

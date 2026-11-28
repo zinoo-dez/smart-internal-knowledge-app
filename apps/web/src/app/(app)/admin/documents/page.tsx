@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   FileText,
   Plus,
@@ -56,6 +56,34 @@ export default function DocumentsPage() {
   const [department, setDepartment] = useState<Department>(Department.ALL);
   const [content, setContent] = useState('');
 
+  const isMountedRef = useRef(true);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (noticeTimerRef.current) {
+        clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const showConnectorNotice = (msg: string, durationMs: number) => {
+    if (!isMountedRef.current) return;
+    setConnectorNotice(msg);
+    if (noticeTimerRef.current) {
+      clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = setTimeout(() => {
+      noticeTimerRef.current = null;
+      if (isMountedRef.current) {
+        setConnectorNotice(null);
+      }
+    }, durationMs);
+  };
+
   const loadData = async () => {
     setIsLoading(true);
     try {
@@ -63,12 +91,15 @@ export default function DocumentsPage() {
         fetchDocuments(),
         fetchConnectorStatus(),
       ]);
+      if (!isMountedRef.current) return;
       setDocuments(docs);
       setConnectorStatus(connectors);
     } catch (err) {
       console.error('Failed to load documents or connector status:', err);
     } finally {
-      setIsLoading(false);
+      if (isMountedRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -84,15 +115,18 @@ export default function DocumentsPage() {
         pageTitle: 'Notion Engineering Standards & Architecture',
         department: Department.ENGINEERING,
       });
-      setConnectorNotice(`Notion Synced: ${res.title}`);
       await loadData();
-      setTimeout(() => setConnectorNotice(null), 4000);
+      showConnectorNotice(`Notion Synced: ${res.title}`, 4000);
     } catch (err: any) {
       console.warn('Failed to sync Notion:', err);
-      setConnectorNotice('Notice: Database container offline or Notion sync returned 500. Ensure Docker/PostgreSQL is running.');
-      setTimeout(() => setConnectorNotice(null), 6000);
+      showConnectorNotice(
+        'Notice: Database container offline or Notion sync returned 500. Ensure Docker/PostgreSQL is running.',
+        6000,
+      );
     } finally {
-      setIsSyncingNotion(false);
+      if (isMountedRef.current) {
+        setIsSyncingNotion(false);
+      }
     }
   };
 
@@ -104,15 +138,18 @@ export default function DocumentsPage() {
         pageTitle: 'Confluence Engineering Runbook & Incident Response',
         department: Department.ENGINEERING,
       });
-      setConnectorNotice(`Confluence Synced: ${res.title}`);
       await loadData();
-      setTimeout(() => setConnectorNotice(null), 4000);
+      showConnectorNotice(`Confluence Synced: ${res.title}`, 4000);
     } catch (err: any) {
       console.warn('Failed to sync Confluence:', err);
-      setConnectorNotice('Notice: Database container offline or Confluence sync returned 500. Ensure Docker/PostgreSQL is running.');
-      setTimeout(() => setConnectorNotice(null), 6000);
+      showConnectorNotice(
+        'Notice: Database container offline or Confluence sync returned 500. Ensure Docker/PostgreSQL is running.',
+        6000,
+      );
     } finally {
-      setIsSyncingConfluence(false);
+      if (isMountedRef.current) {
+        setIsSyncingConfluence(false);
+      }
     }
   };
 
@@ -125,15 +162,18 @@ export default function DocumentsPage() {
         department: Department.ENGINEERING,
         text: 'Sprint 14 Release Notes: Hybrid search (RRF k=60), Multi-model selector, and PDF ingestion are now verified.',
       });
-      setConnectorNotice(res.message);
       await loadData();
-      setTimeout(() => setConnectorNotice(null), 4000);
+      showConnectorNotice(res.message, 4000);
     } catch (err: any) {
       console.error('Failed to ingest Slack webhook:', err);
-      setConnectorNotice('Notice: Database container offline or Slack webhook returned 500. Ensure Docker/PostgreSQL is running.');
-      setTimeout(() => setConnectorNotice(null), 6000);
+      showConnectorNotice(
+        'Notice: Database container offline or Slack webhook returned 500. Ensure Docker/PostgreSQL is running.',
+        6000,
+      );
     } finally {
-      setIsSyncingSlack(false);
+      if (isMountedRef.current) {
+        setIsSyncingSlack(false);
+      }
     }
   };
 
@@ -141,15 +181,17 @@ export default function DocumentsPage() {
     setIsTriggeringSync(true);
     try {
       const res = await triggerScheduledSync();
-      setConnectorNotice(
-        `Automated Sync Triggered: ${res.syncedCount} connectors synchronized (${res.staleCount} stale documents identified).`,
-      );
       await loadData();
-      setTimeout(() => setConnectorNotice(null), 5000);
+      showConnectorNotice(
+        `Automated Sync Triggered: ${res.syncedCount} connectors synchronized (${res.staleCount} stale documents identified).`,
+        5000,
+      );
     } catch (err) {
       console.error('Failed to trigger scheduled sync:', err);
     } finally {
-      setIsTriggeringSync(false);
+      if (isMountedRef.current) {
+        setIsTriggeringSync(false);
+      }
     }
   };
 

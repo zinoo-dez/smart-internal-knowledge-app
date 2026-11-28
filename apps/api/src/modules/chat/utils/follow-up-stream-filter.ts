@@ -6,10 +6,19 @@
 export class FollowUpStreamFilter {
   private static readonly OPEN_TAG = '<follow_up_suggestions>';
   private static readonly CLOSE_TAG = '</follow_up_suggestions>';
+  private static readonly MAX_FOLLOW_UP_BUFFER_CHARS = 8192;
 
   private pending = '';
   private inFollowUpBlock = false;
   private followUpBuffer = '';
+
+  private appendFollowUpBuffer(text: string): void {
+    if (!text || this.followUpBuffer.length >= FollowUpStreamFilter.MAX_FOLLOW_UP_BUFFER_CHARS) {
+      return;
+    }
+    const remaining = FollowUpStreamFilter.MAX_FOLLOW_UP_BUFFER_CHARS - this.followUpBuffer.length;
+    this.followUpBuffer += text.slice(0, remaining);
+  }
 
   /**
    * Process an incoming LLM stream token chunk and return only safe visible answer text.
@@ -44,7 +53,7 @@ export class FollowUpStreamFilter {
       } else {
         const closeIdx = lower.indexOf(FollowUpStreamFilter.CLOSE_TAG);
         if (closeIdx !== -1) {
-          this.followUpBuffer += this.pending.slice(0, closeIdx);
+          this.appendFollowUpBuffer(this.pending.slice(0, closeIdx));
           this.pending = this.pending
             .slice(closeIdx + FollowUpStreamFilter.CLOSE_TAG.length)
             .replace(/^\s+/, '');
@@ -54,10 +63,10 @@ export class FollowUpStreamFilter {
 
         const holdStart = this.findPartialPrefixStart(lower, FollowUpStreamFilter.CLOSE_TAG);
         if (holdStart !== -1) {
-          this.followUpBuffer += this.pending.slice(0, holdStart);
+          this.appendFollowUpBuffer(this.pending.slice(0, holdStart));
           this.pending = this.pending.slice(holdStart);
         } else {
-          this.followUpBuffer += this.pending;
+          this.appendFollowUpBuffer(this.pending);
           this.pending = '';
         }
         break;
@@ -74,7 +83,7 @@ export class FollowUpStreamFilter {
     let visibleRemainder = '';
 
     if (this.inFollowUpBlock) {
-      this.followUpBuffer += this.pending;
+      this.appendFollowUpBuffer(this.pending);
       this.pending = '';
       this.inFollowUpBlock = false;
     } else if (this.pending.length > 0) {

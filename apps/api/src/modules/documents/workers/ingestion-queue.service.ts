@@ -14,6 +14,13 @@ export class IngestionQueueService implements OnModuleInit, OnModuleDestroy {
   private workerConnection: Redis | null = null;
   private isBullMqActive = false;
 
+  // Bounded inline fallback queue prevents unbounded RAM retention of document contents when Redis is offline
+  private readonly MAX_INLINE_CONCURRENCY = 3;
+  private readonly MAX_INLINE_QUEUE = 100;
+  private activeInlineJobs = 0;
+  private readonly inlineQueue: Array<{ jobId: string; data: IngestionJobData }> = [];
+  private isShuttingDown = false;
+
   constructor(private readonly ingestionProcessor: IngestionProcessor) {}
 
   onModuleInit(): void {
@@ -87,21 +94,65 @@ export class IngestionQueueService implements OnModuleInit, OnModuleDestroy {
       this.logger.warn(
         `Could not initialize BullMQ (${(err as Error).message}). Using inline fallback.`,
       );
+      void this.cleanupResources();
     }
   }
 
-  async onModuleDestroy(): Promise<void> {
+  private async cleanupResources(): Promise<void> {
+    const worker = this.worker;
+    const queue = this.queue;
+    const queueConn = this.queueConnection;
+    const workerConn = this.workerConnection;
+
+    this.worker = null;
+    this.queue = null;
+    this.queueConnection = null;
+    this.workerConnection = null;
+    this.isBullMqActive = false;
+
     await Promise.allSettled([
-      this.worker?.close(),
-      this.queue?.close(),
-      this.queueConnection?.quit(),
-      this.workerConnection?.quit(),
+      worker?.close(),
+      queue?.close(),
+      queueConn?.quit().catch(() => queueConn.disconnect()),
+      workerConn?.quit().catch(() => workerConn.disconnect()),
     ]);
+
+    worker?.removeAllListeners?.();
+    queue?.removeAllListeners?.();
+    queueConn?.removeAllListeners?.();
+    workerConn?.removeAllListeners?.();
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    this.isShuttingDown = true;
+    this.inlineQueue.length = 0;
+    await this.cleanupResources();
+  }
+
+  private drainInlineQueue(): void {
+    if (this.isShuttingDown) return;
+    while (this.activeInlineJobs < this.MAX_INLINE_CONCURRENCY && this.inlineQueue.length > 0) {
+      const next = this.inlineQueue.shift();
+      if (!next) break;
+      this.activeInlineJobs += 1;
+      setImmediate(async () => {
+        try {
+          await this.ingestionProcessor.processDocument(next.data);
+        } catch (err: unknown) {
+          this.logger.error(
+            `Inline ingestion job ${next.jobId} failed: ${(err as Error).message}`,
+          );
+        } finally {
+          this.activeInlineJobs = Math.max(0, this.activeInlineJobs - 1);
+          this.drainInlineQueue();
+        }
+      });
+    }
   }
 
   /**
    * Enqueues a document ingestion job onto BullMQ when Redis is active,
-   * automatically falling back to atomic inline background processing if offline.
+   * automatically falling back to bounded inline background processing if offline.
    */
   async enqueueDocument(
     data: IngestionJobData,
@@ -121,15 +172,15 @@ export class IngestionQueueService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    setImmediate(async () => {
-      try {
-        await this.ingestionProcessor.processDocument(data);
-      } catch (err: unknown) {
-        this.logger.error(
-          `Inline ingestion job ${fallbackJobId} failed: ${(err as Error).message}`,
-        );
-      }
-    });
+    if (this.inlineQueue.length >= this.MAX_INLINE_QUEUE) {
+      const dropped = this.inlineQueue.shift();
+      this.logger.warn(
+        `Inline ingestion backlog cap (${this.MAX_INLINE_QUEUE}) reached; evicted oldest queued job ${dropped?.jobId || 'unknown'}.`,
+      );
+    }
+
+    this.inlineQueue.push({ jobId: fallbackJobId, data });
+    this.drainInlineQueue();
 
     return { jobId: fallbackJobId, mode: 'inline' };
   }

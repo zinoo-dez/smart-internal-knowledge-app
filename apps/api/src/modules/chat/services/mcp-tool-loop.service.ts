@@ -40,8 +40,10 @@ export class McpToolLoopService {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+      const workPromise = factory(controller.signal);
+      void workPromise.catch(() => undefined);
       return await Promise.race([
-        factory(controller.signal),
+        workPromise,
         new Promise<never>((_, reject) => {
           timer = setTimeout(() => {
             controller.abort();

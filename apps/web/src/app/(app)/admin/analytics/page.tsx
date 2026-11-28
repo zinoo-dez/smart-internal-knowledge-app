@@ -20,9 +20,17 @@ export default function AnalyticsPage() {
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
+    let cancelled = false;
     fetchAnalytics()
-      .then(setData)
-      .finally(() => setIsLoading(false));
+      .then((res) => {
+        if (!cancelled) setData(res);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const topQueryColumns: Column<{ query: string; count: number }>[] = [
@@ -94,7 +102,7 @@ export default function AnalyticsPage() {
           <div className="text-2xl font-bold text-slate-900 font-mono">
             {isLoading ? '...' : data?.totalTokensUsed.toLocaleString() ?? 0}
           </div>
-          <p className="text-xs text-slate-500 mt-1">Gemini 1.5/2.0 Flash</p>
+          <p className="text-xs text-slate-500 mt-1">Gemini 2.5 Flash</p>
         </div>
 
         <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
@@ -138,7 +146,7 @@ export default function AnalyticsPage() {
           </div>
           <div>
             <div className="font-semibold text-slate-900 text-sm">
-              AI Layer: Google Gemini (gemini-1.5-flash & text-embedding-004)
+              AI Layer: Google Gemini (gemini-2.5-flash &amp; gemini-embedding-001)
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
               Multi-model switching enabled with LangSmith trace telemetry active.

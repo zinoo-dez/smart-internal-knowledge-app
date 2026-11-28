@@ -27,8 +27,28 @@ export class McpService implements OnModuleInit {
   private readonly algorithm = 'aes-256-gcm';
   private readonly encryptionKey: Buffer;
 
-  // In-memory fallback repository when running in dev/test without active database container
+  // In-memory fallback repository when running in dev/test without active database container (bounded LRU)
   private memoryServers: Map<string, McpServerSummary> = new Map();
+  private memoryServerSecrets: Map<string, string> = new Map();
+  private readonly MAX_MEMORY_SERVERS = 500;
+
+  private setMemoryServer(key: string, summary: McpServerSummary, encryptedSecrets?: string | null): void {
+    this.memoryServers.delete(key);
+    this.memoryServers.set(key, summary);
+    if (encryptedSecrets) {
+      this.memoryServerSecrets.delete(key);
+      this.memoryServerSecrets.set(key, encryptedSecrets);
+    }
+    if (this.memoryServers.size > this.MAX_MEMORY_SERVERS) {
+      for (const [existingKey, existingValue] of this.memoryServers.entries()) {
+        if (this.memoryServers.size <= this.MAX_MEMORY_SERVERS) break;
+        if (existingValue.organizationId !== 'shared-default') {
+          this.memoryServers.delete(existingKey);
+          this.memoryServerSecrets.delete(existingKey);
+        }
+      }
+    }
+  }
 
   constructor(private readonly prisma: PrismaService) {
     const rawSecret = process.env.ENCRYPTION_SECRET || 'knowledge-assistant-default-aes-key-32b';
@@ -349,7 +369,7 @@ export class McpService implements OnModuleInit {
         throw new ServiceUnavailableException('Unable to persist MCP server configuration.');
       }
       this.logger.debug(`Prisma createServer failed, saving to memory fallback: ${(err as Error).message}`);
-      this.memoryServers.set(`${tenant.organizationId}:${serverId}`, newSummary);
+      this.setMemoryServer(`${tenant.organizationId}:${serverId}`, newSummary, encryptedSecrets);
       return newSummary;
     }
   }
@@ -408,7 +428,7 @@ export class McpService implements OnModuleInit {
       if (server.organizationId === 'shared-default') {
         server = JSON.parse(JSON.stringify(server)) as McpServerSummary;
         server.organizationId = tenant.organizationId;
-        this.memoryServers.set(tenantOverrideKey, server);
+        this.setMemoryServer(tenantOverrideKey, server);
       }
       const tool = server.tools.find((t) => t.id === toolId);
       if (tool) {
@@ -457,6 +477,48 @@ export class McpService implements OnModuleInit {
   }
 
   /**
+   * Resolves tenant-owned MCP execution transport details and decrypts AES-256-GCM headers
+   * strictly at invocation time so secrets are never exposed via summary DTOs.
+   */
+  async getExecutionContext(
+    tenant: TenantContext,
+    serverId: string,
+  ): Promise<{
+    transport: McpTransport;
+    endpointUrl?: string;
+    headers?: Record<string, string>;
+  }> {
+    try {
+      const server = await (this.prisma.client as any).mcpServer.findFirst({
+        where: { id: serverId, organizationId: tenant.organizationId },
+      });
+      if (server) {
+        const decrypted = this.decryptSecrets(server.envSecrets);
+        return {
+          transport: server.transport,
+          endpointUrl: server.endpointUrl ?? undefined,
+          ...(Object.keys(decrypted).length > 0 ? { headers: decrypted } : {}),
+        };
+      }
+    } catch (err) {
+      if (this.isStrictProduction()) {
+        this.logger.error(`Prisma getExecutionContext failed in production: ${(err as Error).message}`);
+        throw new ServiceUnavailableException('MCP server registry is temporarily unavailable.');
+      }
+      this.logger.debug(`Prisma getExecutionContext failed: ${(err as Error).message}`);
+    }
+
+    const summary = await this.findServer(tenant, serverId);
+    const encryptedFallback = this.memoryServerSecrets.get(`${tenant.organizationId}:${serverId}`);
+    const decryptedFallback = this.decryptSecrets(encryptedFallback);
+    return {
+      transport: summary.transport,
+      endpointUrl: summary.endpointUrl,
+      ...(Object.keys(decryptedFallback).length > 0 ? { headers: decryptedFallback } : {}),
+    };
+  }
+
+  /**
    * Delete an MCP server
    */
   async deleteServer(tenant: TenantContext, serverId: string): Promise<{ success: boolean; message: string }> {
@@ -477,8 +539,15 @@ export class McpService implements OnModuleInit {
         });
       }
     } catch {
+      // Fallback deletion handled unconditionally in finally
+    } finally {
       this.memoryServers.delete(`${tenant.organizationId}:${serverId}`);
-      this.memoryServers.delete(serverId);
+      this.memoryServerSecrets.delete(`${tenant.organizationId}:${serverId}`);
+      const direct = this.memoryServers.get(serverId);
+      if (direct && direct.organizationId === tenant.organizationId) {
+        this.memoryServers.delete(serverId);
+        this.memoryServerSecrets.delete(serverId);
+      }
     }
 
     return { success: true, message: `MCP Server #${serverId} removed.` };

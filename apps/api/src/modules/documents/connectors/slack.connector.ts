@@ -18,10 +18,26 @@ export interface SlackWebhookResult {
 @Injectable()
 export class SlackConnector {
   private readonly logger = new Logger(SlackConnector.name);
-  private lastMessageTime: string | null = null;
-  private messageCount = 0;
+  private readonly tenantStats = new Map<string, { lastMessageTime: string; messageCount: number }>();
+  private readonly MAX_TENANT_STATS = 5000;
+  private lastUpdatedOrgId: string | null = null;
 
   constructor(private readonly documentsService: DocumentsService) {}
+
+  private recordTenantMessage(organizationId: string): void {
+    const prev = this.tenantStats.get(organizationId);
+    this.tenantStats.delete(organizationId);
+    this.tenantStats.set(organizationId, {
+      lastMessageTime: new Date().toISOString(),
+      messageCount: (prev?.messageCount ?? 0) + 1,
+    });
+    this.lastUpdatedOrgId = organizationId;
+    while (this.tenantStats.size > this.MAX_TENANT_STATS) {
+      const oldestKey = this.tenantStats.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.tenantStats.delete(oldestKey);
+    }
+  }
 
   async handleWebhook(
     tenant: TenantContext,
@@ -74,8 +90,7 @@ export class SlackConnector {
       },
     );
 
-    this.lastMessageTime = new Date().toISOString();
-    this.messageCount += 1;
+    this.recordTenantMessage(tenant.organizationId);
 
     return {
       ok: true,
@@ -84,12 +99,14 @@ export class SlackConnector {
     };
   }
 
-  getStatus() {
+  getStatus(organizationId?: string) {
+    const resolvedOrg = organizationId ?? this.lastUpdatedOrgId;
+    const stats = resolvedOrg ? this.tenantStats.get(resolvedOrg) : undefined;
     return {
       status: 'CONNECTED' as const,
-      lastSync: this.lastMessageTime ?? undefined,
+      lastSync: stats?.lastMessageTime,
       channelName: '#engineering-announcements',
-      syncedMessagesCount: this.messageCount,
+      syncedMessagesCount: stats?.messageCount ?? 0,
     };
   }
 }

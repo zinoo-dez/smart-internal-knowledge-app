@@ -37,6 +37,9 @@ async function bootstrap() {
     }),
   );
 
+  // 5. Enable NestJS lifecycle shutdown hooks (SIGTERM/SIGINT -> Prisma, Redis, BullMQ teardown)
+  app.enableShutdownHooks();
+
   const port = process.env.PORT || 4000;
   await app.listen(port, '0.0.0.0');
   logger.log(`API Gateway listening on 0.0.0.0:${port}`);

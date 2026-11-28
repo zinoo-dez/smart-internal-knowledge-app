@@ -117,18 +117,59 @@ export class DocumentsService {
     }
 
     const dept = dto.department || memberDept;
-    const document = await this.prisma.client.document.create({
-      data: {
-        organizationId: tenant.organizationId,
-        title: dto.title,
-        source: dto.source,
-        department: dept as any,
-        sourceUrl: dto.sourceUrl,
-        mimeType: dto.mimeType || 'text/plain',
-        status: IngestionStatus.PENDING,
-        metadata: dto.metadata ? JSON.parse(JSON.stringify(dto.metadata)) : undefined,
-      },
-    });
+    const isIdempotentConnectorSync =
+      dto.source === DocumentSource.NOTION || dto.source === DocumentSource.CONFLUENCE;
+    const docRepo = this.prisma.client.document as unknown as {
+      findFirst?: (args: {
+        where: { organizationId: string; source: DocumentSource; title: string };
+      }) => Promise<{ id: string } | null>;
+      update?: (args: {
+        where: { id: string };
+        data: Record<string, unknown>;
+      }) => Promise<{ id: string }>;
+      create: typeof this.prisma.client.document.create;
+    };
+
+    let document: { id: string };
+    const existingConnectorDoc =
+      isIdempotentConnectorSync &&
+      typeof docRepo.findFirst === 'function' &&
+      typeof docRepo.update === 'function'
+        ? await docRepo.findFirst({
+            where: {
+              organizationId: tenant.organizationId,
+              source: dto.source,
+              title: dto.title,
+            },
+          })
+        : null;
+
+    if (existingConnectorDoc && typeof docRepo.update === 'function') {
+      document = await docRepo.update({
+        where: { id: existingConnectorDoc.id },
+        data: {
+          department: dept as any,
+          sourceUrl: dto.sourceUrl,
+          mimeType: dto.mimeType || 'text/plain',
+          status: IngestionStatus.PENDING,
+          errorMessage: null,
+          metadata: dto.metadata ? JSON.parse(JSON.stringify(dto.metadata)) : undefined,
+        },
+      });
+    } else {
+      document = await this.prisma.client.document.create({
+        data: {
+          organizationId: tenant.organizationId,
+          title: dto.title,
+          source: dto.source,
+          department: dept as any,
+          sourceUrl: dto.sourceUrl,
+          mimeType: dto.mimeType || 'text/plain',
+          status: IngestionStatus.PENDING,
+          metadata: dto.metadata ? JSON.parse(JSON.stringify(dto.metadata)) : undefined,
+        },
+      });
+    }
 
     const jobId = `job-${document.id}`;
     const sanitizedContent = this.dataSanitizer.sanitizeText(dto.content);
@@ -183,9 +224,10 @@ export class DocumentsService {
     };
   }
 
-  async listDocuments(tenant: TenantContext): Promise<DocumentSummary[]> {
+  async listDocuments(tenant: TenantContext, limit = 200): Promise<DocumentSummary[]> {
     const isAdmin = tenant.userRole === UserRole.ADMIN;
     const userDept = tenant.department || Department.ALL;
+    const safeLimit = Math.min(Math.max(limit || 200, 1), 500);
 
     const docs = await this.prisma.client.document.findMany({
       where: {
@@ -203,6 +245,7 @@ export class DocumentsService {
         },
       },
       orderBy: { createdAt: 'desc' },
+      take: safeLimit,
     });
 
     return docs.map((doc) => {

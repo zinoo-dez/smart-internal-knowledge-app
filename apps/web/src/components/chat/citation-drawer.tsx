@@ -15,8 +15,18 @@ interface CitationDrawerProps {
 export function CitationDrawer({ citation, initialSearchTerm, onClose }: CitationDrawerProps) {
   const { t } = useLanguage();
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [highlightTerm, setHighlightTerm] = useState(initialSearchTerm);
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     setHighlightTerm(initialSearchTerm);
@@ -65,10 +75,22 @@ export function CitationDrawer({ citation, initialSearchTerm, onClose }: Citatio
   }, []);
 
   const handleCopy = () => {
-    if (citation?.snippet) {
-      navigator.clipboard.writeText(citation.snippet);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+    if (citation?.snippet && navigator.clipboard?.writeText) {
+      void navigator.clipboard
+        .writeText(citation.snippet)
+        .then(() => {
+          setCopied(true);
+          if (copyTimerRef.current) {
+            clearTimeout(copyTimerRef.current);
+          }
+          copyTimerRef.current = setTimeout(() => {
+            copyTimerRef.current = null;
+            setCopied(false);
+          }, 2000);
+        })
+        .catch(() => {
+          // Ignore clipboard permission denials safely
+        });
     }
   };
 

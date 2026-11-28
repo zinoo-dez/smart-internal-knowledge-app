@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -25,16 +25,46 @@ export default function KnowledgeGapsPage() {
   const [assignModalGap, setAssignModalGap] = useState<KnowledgeGapItem | null>(null);
   const [assignedEmail, setAssignedEmail] = useState('');
   const [notice, setNotice] = useState<string | null>(null);
+  const isMountedRef = useRef(true);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (noticeTimerRef.current) {
+        clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const showNotice = (msg: string) => {
+    if (!isMountedRef.current) return;
+    setNotice(msg);
+    if (noticeTimerRef.current) {
+      clearTimeout(noticeTimerRef.current);
+    }
+    noticeTimerRef.current = setTimeout(() => {
+      noticeTimerRef.current = null;
+      if (isMountedRef.current) {
+        setNotice(null);
+      }
+    }, 4000);
+  };
 
   const loadGaps = async () => {
     setIsLoading(true);
     try {
       const res = await fetchKnowledgeGaps();
+      if (!isMountedRef.current) return;
       setData(res);
     } catch (err) {
       console.error('Failed to load knowledge gaps:', err);
     } finally {
-      setIsLoading(false);
+      if (isMountedRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -48,11 +78,12 @@ export default function KnowledgeGapsPage() {
 
     try {
       await resolveKnowledgeGap(resolveModalGap.id, resolutionNote);
-      setNotice(`Resolved knowledge gap: "${resolveModalGap.query.slice(0, 30)}..."`);
+      const queryPreview = resolveModalGap.query.slice(0, 30);
+      if (!isMountedRef.current) return;
       setResolveModalGap(null);
       setResolutionNote('');
       await loadGaps();
-      setTimeout(() => setNotice(null), 4000);
+      showNotice(`Resolved knowledge gap: "${queryPreview}..."`);
     } catch (err) {
       console.error('Failed to resolve gap:', err);
     }
@@ -64,11 +95,12 @@ export default function KnowledgeGapsPage() {
 
     try {
       await assignKnowledgeGap(assignModalGap.id, assignedEmail);
-      setNotice(`Assigned gap to ${assignedEmail}`);
+      const owner = assignedEmail;
+      if (!isMountedRef.current) return;
       setAssignModalGap(null);
       setAssignedEmail('');
       await loadGaps();
-      setTimeout(() => setNotice(null), 4000);
+      showNotice(`Assigned gap to ${owner}`);
     } catch (err) {
       console.error('Failed to assign gap:', err);
     }

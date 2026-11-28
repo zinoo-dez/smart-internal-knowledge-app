@@ -43,6 +43,7 @@ export class RerankService {
         topK,
         controller.signal,
       );
+      void rerankPromise.catch(() => undefined);
 
       const timeoutPromise = new Promise<DocumentCitation[]>((_, reject) => {
         timeoutHandle = setTimeout(() => {

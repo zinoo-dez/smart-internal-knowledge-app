@@ -216,6 +216,7 @@ export class AgentToolsService {
         ? this.modelRouter.createTimeoutController(timeoutMs)
         : null;
 
+    let onAbort: (() => void) | undefined;
     try {
       const invokeExtraction = async () => {
         if (typeof model.withStructuredOutput === 'function') {
@@ -233,15 +234,17 @@ export class AgentToolsService {
       };
 
       const extractionPromise = invokeExtraction();
+      void extractionPromise.catch(() => undefined);
       const rawOutput = timeoutCtx
         ? await Promise.race([
             extractionPromise,
             new Promise<never>((_, reject) => {
-              timeoutCtx.controller.signal.addEventListener(
-                'abort',
-                () => reject(new Error('Meeting summarizer timed out after 10000ms')),
-                { once: true },
-              );
+              onAbort = () => reject(new Error('Meeting summarizer timed out after 10000ms'));
+              if (timeoutCtx.controller.signal.aborted) {
+                onAbort();
+                return;
+              }
+              timeoutCtx.controller.signal.addEventListener('abort', onAbort, { once: true });
             }),
           ])
         : await extractionPromise;
@@ -255,6 +258,9 @@ export class AgentToolsService {
         `LLM meeting summarization failed (${(err as Error).message}). Using honest deterministic extractor.`,
       );
     } finally {
+      if (timeoutCtx && onAbort) {
+        timeoutCtx.controller.signal.removeEventListener('abort', onAbort);
+      }
       timeoutCtx?.cleanup();
     }
 

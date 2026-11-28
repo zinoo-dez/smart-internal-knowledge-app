@@ -38,6 +38,7 @@ export class EmbeddingService {
 
   private async withTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    void promise.catch(() => undefined);
     try {
       const timeoutPromise = new Promise<never>((_, reject) => {
         timer = setTimeout(

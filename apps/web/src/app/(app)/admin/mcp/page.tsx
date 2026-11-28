@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Cpu,
   Plus,
@@ -61,16 +61,32 @@ export default function AdminMcpPage() {
   >([]);
   const [isSaving, setIsSaving] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
+  const isMountedRef = useRef(true);
+  const actionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (actionTimerRef.current) {
+        clearTimeout(actionTimerRef.current);
+        actionTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const loadServers = async () => {
     setIsLoading(true);
     try {
       const data = await fetchMcpServers();
+      if (!isMountedRef.current) return;
       setServers(data);
     } catch (err) {
       console.error('Failed to load MCP servers:', err);
     } finally {
-      setIsLoading(false);
+      if (isMountedRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -143,11 +159,20 @@ export default function AdminMcpPage() {
         headers: parsedHeaders,
       });
 
+      if (!isMountedRef.current) return;
       setServers((prev) => [newServer, ...prev]);
       setIsModalOpen(false);
       resetWizard();
       setActionMessage(`MCP Server "${formName}" successfully connected!`);
-      setTimeout(() => setActionMessage(null), 4000);
+      if (actionTimerRef.current) {
+        clearTimeout(actionTimerRef.current);
+      }
+      actionTimerRef.current = setTimeout(() => {
+        actionTimerRef.current = null;
+        if (isMountedRef.current) {
+          setActionMessage(null);
+        }
+      }, 4000);
     } catch (err: any) {
       alert(`Error creating MCP server: ${err.message}`);
     } finally {

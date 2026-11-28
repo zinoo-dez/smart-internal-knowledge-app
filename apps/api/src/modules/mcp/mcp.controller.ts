@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Optional,
   Param,
   Patch,
   Post,
@@ -10,6 +11,7 @@ import {
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import {
+  AuditAction,
   ExecuteMcpToolResponse,
   McpServerSummary,
   McpToolSummary,
@@ -21,6 +23,7 @@ import { ClerkAuthGuard } from '../auth/guards/clerk-auth.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
 import { Roles } from '../auth/decorators/roles.decorator';
 import { CurrentTenant } from '../auth/decorators/tenant-context.decorator';
+import { AuditLogService } from '../audit/audit-log.service';
 import { McpService } from './services/mcp.service';
 import { McpClientManagerService } from './services/mcp-client-manager.service';
 import { CreateMcpServerDto } from './dto/create-mcp-server.dto';
@@ -34,6 +37,7 @@ export class McpController {
   constructor(
     private readonly mcpService: McpService,
     private readonly mcpClientManager: McpClientManagerService,
+    @Optional() private readonly auditLogService?: AuditLogService,
   ) {}
 
   @Get('servers')
@@ -94,10 +98,29 @@ export class McpController {
   ): Promise<ExecuteMcpToolResponse> {
     // Enforce server ownership, tool enablement, and HITL requireApproval RBAC gate
     await this.mcpService.authorizeToolExecution(tenant, dto.serverId, dto.toolName);
-    const server = await this.mcpService.findServer(tenant, dto.serverId);
-    return this.mcpClientManager.executeTool(dto, {
-      transport: server.transport,
-      endpointUrl: server.endpointUrl,
-    });
+    const remoteCtx =
+      typeof this.mcpService.getExecutionContext === 'function'
+        ? await this.mcpService.getExecutionContext(tenant, dto.serverId)
+        : await this.mcpService.findServer(tenant, dto.serverId).then((server) => ({
+            transport: server.transport,
+            endpointUrl: server.endpointUrl,
+          }));
+    const result = await this.mcpClientManager.executeTool(dto, remoteCtx);
+
+    if (this.auditLogService) {
+      await this.auditLogService.recordEvent({
+        organizationId: tenant.organizationId,
+        userId: tenant.userId,
+        action: AuditAction.MCP_TOOL_EXECUTED,
+        resource: `McpServer:${dto.serverId}:${dto.toolName}`,
+        details: {
+          serverId: dto.serverId,
+          toolName: dto.toolName,
+          latencyMs: result.latencyMs,
+        },
+      });
+    }
+
+    return result;
   }
 }

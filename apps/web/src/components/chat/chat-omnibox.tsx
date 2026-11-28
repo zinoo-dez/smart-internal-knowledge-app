@@ -62,6 +62,44 @@ export function ChatOmnibox({
   const [lockedNotice, setLockedNotice] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+  const voiceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lockedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showVoiceNotice = (msg: string) => {
+    setVoiceNotice(msg);
+    if (voiceTimerRef.current) {
+      clearTimeout(voiceTimerRef.current);
+    }
+    voiceTimerRef.current = setTimeout(() => {
+      voiceTimerRef.current = null;
+      setVoiceNotice(null);
+    }, 3000);
+  };
+
+  const showLockedNotice = (msg: string) => {
+    setLockedNotice(msg);
+    if (lockedTimerRef.current) {
+      clearTimeout(lockedTimerRef.current);
+    }
+    lockedTimerRef.current = setTimeout(() => {
+      lockedTimerRef.current = null;
+      setLockedNotice(null);
+    }, 3000);
+  };
+
+  const detachRecognition = () => {
+    const rec = recognitionRef.current;
+    recognitionRef.current = null;
+    if (!rec) return;
+    rec.onresult = null;
+    rec.onerror = null;
+    rec.onend = null;
+    try {
+      rec.stop();
+    } catch {
+      // Ignore stop errors if recognition already ended
+    }
+  };
 
   useEffect(() => {
     if (!isDropdownOpen && !isAttachMenuOpen) return;
@@ -87,14 +125,22 @@ export function ChatOmnibox({
 
   useEffect(() => {
     return () => {
-      recognitionRef.current?.stop();
+      detachRecognition();
+      if (voiceTimerRef.current) {
+        clearTimeout(voiceTimerRef.current);
+        voiceTimerRef.current = null;
+      }
+      if (lockedTimerRef.current) {
+        clearTimeout(lockedTimerRef.current);
+        lockedTimerRef.current = null;
+      }
     };
   }, []);
 
   const handleVoiceToggle = () => {
     if (isStreaming) return;
     if (isListening) {
-      recognitionRef.current?.stop();
+      detachRecognition();
       setIsListening(false);
       return;
     }
@@ -105,12 +151,12 @@ export function ChatOmnibox({
     };
     const SpeechCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
     if (!SpeechCtor) {
-      setVoiceNotice('Voice input is not supported in this browser.');
-      setTimeout(() => setVoiceNotice(null), 3000);
+      showVoiceNotice('Voice input is not supported in this browser.');
       return;
     }
 
     try {
+      detachRecognition();
       const recognition = new SpeechCtor();
       recognition.lang = language === 'my' ? 'my-MM' : 'en-US';
       recognition.interimResults = false;
@@ -122,20 +168,23 @@ export function ChatOmnibox({
         }
       };
       recognition.onerror = () => {
+        detachRecognition();
         setIsListening(false);
-        setVoiceNotice('Could not capture voice input. Check microphone permissions.');
-        setTimeout(() => setVoiceNotice(null), 3000);
+        showVoiceNotice('Could not capture voice input. Check microphone permissions.');
       };
       recognition.onend = () => {
+        if (recognitionRef.current === recognition) {
+          detachRecognition();
+        }
         setIsListening(false);
       };
       recognitionRef.current = recognition;
       setIsListening(true);
       recognition.start();
     } catch {
+      detachRecognition();
       setIsListening(false);
-      setVoiceNotice('Voice recognition failed to start.');
-      setTimeout(() => setVoiceNotice(null), 3000);
+      showVoiceNotice('Voice recognition failed to start.');
     }
   };
 
@@ -253,10 +302,9 @@ export function ChatOmnibox({
                         }`}
                         onClick={() => {
                           if (model.isLocked) {
-                            setLockedNotice(
+                            showLockedNotice(
                               `${model.name} requires an Enterprise plan. Upgrade in Plans & Billing.`,
                             );
-                            setTimeout(() => setLockedNotice(null), 3000);
                             return;
                           }
                           onSelectModel(model);

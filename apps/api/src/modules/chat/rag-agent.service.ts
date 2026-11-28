@@ -65,6 +65,8 @@ export class RagAgentService {
 
   private readonly MAX_HISTORY_TURNS = 6;
   private readonly MAX_HISTORY_TURN_CHARS = 1000;
+  private readonly MAX_CONCURRENT_JUDGE_TASKS = 8;
+  private activeJudgeTasks = 0;
 
   private readonly router: ModelRouterService;
   private readonly promptSecurity: PromptSecurityService;
@@ -351,21 +353,28 @@ export class RagAgentService {
   ): Promise<T> {
     if (typeof this.router.createTimeoutController === 'function') {
       const { controller, cleanup } = this.router.createTimeoutController(timeoutMs);
+      let onAbort: (() => void) | undefined;
       try {
+        const workPromise = operation(controller.signal);
+        void workPromise.catch(() => undefined);
         const timeoutPromise = new Promise<never>((_, reject) => {
-          controller.signal.addEventListener(
-            'abort',
-            () =>
-              reject(
-                controller.signal.reason instanceof Error
-                  ? controller.signal.reason
-                  : new Error(`Operation timed out after ${timeoutMs}ms`),
-              ),
-            { once: true },
-          );
+          onAbort = () =>
+            reject(
+              controller.signal.reason instanceof Error
+                ? controller.signal.reason
+                : new Error(`Operation timed out after ${timeoutMs}ms`),
+            );
+          if (controller.signal.aborted) {
+            onAbort();
+            return;
+          }
+          controller.signal.addEventListener('abort', onAbort, { once: true });
         });
-        return await Promise.race([operation(controller.signal), timeoutPromise]);
+        return await Promise.race([workPromise, timeoutPromise]);
       } finally {
+        if (onAbort) {
+          controller.signal.removeEventListener('abort', onAbort);
+        }
         cleanup();
       }
     }
@@ -694,11 +703,12 @@ export class RagAgentService {
 
     const clientAbortController = new AbortController();
     let isClientDisconnected = false;
+    const onClientClose = () => {
+      isClientDisconnected = true;
+      clientAbortController.abort(new Error('Client disconnected'));
+    };
     if (typeof res.on === 'function') {
-      res.on('close', () => {
-        isClientDisconnected = true;
-        clientAbortController.abort(new Error('Client disconnected'));
-      });
+      res.on('close', onClientClose);
     }
     const checkAborted = () => isClientDisconnected;
 
@@ -1058,7 +1068,7 @@ export class RagAgentService {
         this.logger.debug(`Prisma queryLog.create offline: ${(err as Error).message}`);
       }
 
-      // 8. Persist conversation turn
+      // 8. Persist conversation turn & reconcile QueryLog.conversationId when a new conversation was created
       let persistentConvId = dto.conversationId;
       if (this.conversationsService) {
         try {
@@ -1070,6 +1080,25 @@ export class RagAgentService {
             citations,
             queryLogId,
           );
+          if (
+            !dto.conversationId &&
+            persistentConvId &&
+            queryLogId &&
+            !queryLogId.startsWith('log-')
+          ) {
+            const queryLogRepo = this.prisma.client.queryLog as unknown as {
+              updateMany?: (args: {
+                where: { id: string; organizationId: string };
+                data: { conversationId: string };
+              }) => Promise<unknown>;
+            };
+            if (typeof queryLogRepo?.updateMany === 'function') {
+              await queryLogRepo.updateMany({
+                where: { id: queryLogId, organizationId: tenant.organizationId },
+                data: { conversationId: persistentConvId },
+              });
+            }
+          }
         } catch (err) {
           this.logger.debug(`Failed to persist conversation turn: ${(err as Error).message}`);
         }
@@ -1109,6 +1138,11 @@ export class RagAgentService {
         res.write(`data: ${JSON.stringify({ type: 'error', message: safeMsg })}\n\n`);
       }
     } finally {
+      if (typeof res.off === 'function') {
+        res.off('close', onClientClose);
+      } else if (typeof res.removeListener === 'function') {
+        res.removeListener('close', onClientClose);
+      }
       if (!res.writableEnded) {
         res.end();
       }
@@ -1385,11 +1419,40 @@ export class RagAgentService {
       return { text: approvalText, followUpQuestions: [] };
     }
 
-    const execResult = await this.mcpClientManager.executeTool({
+    let remoteCtx:
+      | { transport: any; endpointUrl?: string; headers?: Record<string, string> }
+      | undefined;
+    if (this.mcpService && typeof this.mcpService.getExecutionContext === 'function') {
+      try {
+        remoteCtx = await this.mcpService.getExecutionContext(tenant, matchedTool.serverId);
+      } catch (err) {
+        this.logger.debug(`Could not load MCP execution context: ${(err as Error).message}`);
+      }
+    }
+
+    const execPayload = {
       serverId: matchedTool.serverId,
       toolName: matchedTool.name,
       arguments: toolArgs,
-    });
+    };
+    const execResult = remoteCtx
+      ? await this.mcpClientManager.executeTool(execPayload, remoteCtx)
+      : await this.mcpClientManager.executeTool(execPayload);
+
+    if (this.auditLogService) {
+      await this.auditLogService.recordEvent({
+        organizationId: tenant.organizationId,
+        userId: tenant.userId,
+        action: 'MCP_TOOL_EXECUTED',
+        resource: `McpServer:${matchedTool.serverId}:${matchedTool.name}`,
+        details: {
+          serverId: matchedTool.serverId,
+          toolName: matchedTool.name,
+          latencyMs: execResult.latencyMs,
+          source: 'RagAgentService:streamChat',
+        },
+      });
+    }
 
     res.write(
       `data: ${JSON.stringify({
@@ -1500,8 +1563,18 @@ export class RagAgentService {
       return executeJudge();
     }
 
+    if (this.activeJudgeTasks >= this.MAX_CONCURRENT_JUDGE_TASKS) {
+      this.logger.debug(
+        `Skipping background faithfulness judge for ${queryLogId}: concurrency cap (${this.MAX_CONCURRENT_JUDGE_TASKS}) reached.`,
+      );
+      return;
+    }
+
+    this.activeJudgeTasks += 1;
     setImmediate(() => {
-      void executeJudge();
+      void executeJudge().finally(() => {
+        this.activeJudgeTasks = Math.max(0, this.activeJudgeTasks - 1);
+      });
     });
   }
 

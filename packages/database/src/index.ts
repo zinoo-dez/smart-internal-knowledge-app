@@ -7,7 +7,14 @@ export * from '@prisma/client';
 let sharedPool: pg.Pool | null = null;
 let sharedPrisma: PrismaClient | null = null;
 
-function attachPoolDisconnect(client: PrismaClient, pool: pg.Pool): PrismaClient {
+function attachPoolDisconnect(
+  client: PrismaClient,
+  pool: pg.Pool,
+  onDisconnected?: () => void,
+): PrismaClient {
+  // Guard against uncaught EventEmitter errors from idle PG connections
+  pool.on('error', () => {});
+
   const originalDisconnect = client.$disconnect.bind(client);
   let poolEnded = false;
   client.$disconnect = async () => {
@@ -17,6 +24,8 @@ function attachPoolDisconnect(client: PrismaClient, pool: pg.Pool): PrismaClient
       if (!poolEnded) {
         poolEnded = true;
         await pool.end().catch(() => {});
+        pool.removeAllListeners();
+        onDisconnected?.();
       }
     }
   };
@@ -49,7 +58,10 @@ export function getPrismaClient(): PrismaClient {
       connectionTimeoutMillis: 5000,
     });
     const adapter = new PrismaPg(sharedPool);
-    sharedPrisma = attachPoolDisconnect(new PrismaClient({ adapter }), sharedPool);
+    sharedPrisma = attachPoolDisconnect(new PrismaClient({ adapter }), sharedPool, () => {
+      sharedPrisma = null;
+      sharedPool = null;
+    });
   }
   return sharedPrisma;
 }

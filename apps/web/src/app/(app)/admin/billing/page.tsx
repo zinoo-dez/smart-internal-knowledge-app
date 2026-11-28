@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   CreditCard,
   Zap,
@@ -26,16 +26,32 @@ export default function BillingPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [upgradingTier, setUpgradingTier] = useState<SubscriptionTier | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const isMountedRef = useRef(true);
+  const successTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (successTimerRef.current) {
+        clearTimeout(successTimerRef.current);
+        successTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const loadUsage = async () => {
     setIsLoading(true);
     try {
       const data = await fetchBillingUsage();
+      if (!isMountedRef.current) return;
       setUsage(data);
     } catch (err) {
       console.error('Failed to load billing usage:', err);
     } finally {
-      setIsLoading(false);
+      if (isMountedRef.current) {
+        setIsLoading(false);
+      }
     }
   };
 
@@ -48,17 +64,28 @@ export default function BillingPage() {
     setUpgradingTier(tier);
     try {
       await upgradeSubscription(tier);
+      if (!isMountedRef.current) return;
       setSuccessMsg(
         language === 'my'
           ? `အစီအစဉ်ကို ${SUBSCRIPTION_TIERS[tier].displayName} သို့ အောင်မြင်စွာ ပြောင်းလဲပြီးပါပြီ!`
           : `Successfully updated subscription to ${SUBSCRIPTION_TIERS[tier].displayName}!`,
       );
       await loadUsage();
-      setTimeout(() => setSuccessMsg(null), 4000);
+      if (successTimerRef.current) {
+        clearTimeout(successTimerRef.current);
+      }
+      successTimerRef.current = setTimeout(() => {
+        successTimerRef.current = null;
+        if (isMountedRef.current) {
+          setSuccessMsg(null);
+        }
+      }, 4000);
     } catch (err) {
       console.error('Failed to upgrade subscription:', err);
     } finally {
-      setUpgradingTier(null);
+      if (isMountedRef.current) {
+        setUpgradingTier(null);
+      }
     }
   };
 

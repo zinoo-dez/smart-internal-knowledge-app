@@ -49,7 +49,19 @@ export class McpClientManagerService {
     return sanitized;
   }
 
-  private createHardenedFetch(sanitizedHeaders: Record<string, string>) {
+  private combineAbortSignals(primary?: AbortSignal, secondary?: AbortSignal | null): AbortSignal | undefined {
+    if (!primary) return secondary ?? undefined;
+    if (!secondary) return primary;
+    if (typeof AbortSignal.any === 'function') {
+      return AbortSignal.any([primary, secondary]);
+    }
+    return primary;
+  }
+
+  private createHardenedFetch(
+    sanitizedHeaders: Record<string, string>,
+    operationSignal?: AbortSignal,
+  ) {
     return (input: string | URL, init?: RequestInit): Promise<Response> => {
       const mergedHeaders: Record<string, string> = { ...sanitizedHeaders };
       if (init?.headers) {
@@ -78,12 +90,15 @@ export class McpClientManagerService {
         ...init,
         redirect: 'error',
         headers: mergedHeaders,
+        signal: this.combineAbortSignals(operationSignal, init?.signal),
       });
     };
   }
 
   private async withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // Prevent late unhandled rejections when timeout wins the race
+    void promise.catch(() => undefined);
     try {
       return await Promise.race([
         promise,
@@ -120,13 +135,14 @@ export class McpClientManagerService {
         const sanitizedHeaders = this.sanitizeHeaders(req.headers);
 
         // 1. Attempt real MCP SDK SSE handshake & tool discovery
+        const operationAbort = new AbortController();
         const client = new Client(
           { name: 'smart-internal-knowledge-assistant', version: '1.0.0' },
           { capabilities: {} },
         );
         const transport = new SSEClientTransport(new URL(req.endpointUrl), {
-          fetch: this.createHardenedFetch(sanitizedHeaders),
-          requestInit: { headers: sanitizedHeaders, redirect: 'error' },
+          fetch: this.createHardenedFetch(sanitizedHeaders, operationAbort.signal),
+          requestInit: { headers: sanitizedHeaders, redirect: 'error', signal: operationAbort.signal },
         });
 
         try {
@@ -195,11 +211,8 @@ export class McpClientManagerService {
             ],
           };
         } finally {
-          try {
-            await client.close();
-          } catch {
-            // Ignore close errors on aborted transports
-          }
+          operationAbort.abort();
+          await Promise.allSettled([client.close(), transport.close()]);
         }
       }
 
@@ -265,13 +278,14 @@ export class McpClientManagerService {
     if (!isBuiltinDemo && remoteCtx?.transport === McpTransport.SSE && remoteCtx.endpointUrl) {
       await this.mcpService.validateRemoteUrlWithDns(remoteCtx.endpointUrl);
       const sanitizedHeaders = this.sanitizeHeaders(remoteCtx.headers);
+      const operationAbort = new AbortController();
       const client = new Client(
         { name: 'smart-internal-knowledge-assistant', version: '1.0.0' },
         { capabilities: {} },
       );
       const transport = new SSEClientTransport(new URL(remoteCtx.endpointUrl), {
-        fetch: this.createHardenedFetch(sanitizedHeaders),
-        requestInit: { headers: sanitizedHeaders, redirect: 'error' },
+        fetch: this.createHardenedFetch(sanitizedHeaders, operationAbort.signal),
+        requestInit: { headers: sanitizedHeaders, redirect: 'error', signal: operationAbort.signal },
       });
 
       try {
@@ -297,11 +311,8 @@ export class McpClientManagerService {
           `Remote MCP SDK callTool failed in dev/demo (${message}); falling back to simulated handler.`,
         );
       } finally {
-        try {
-          await client.close();
-        } catch {
-          // Ignore close errors
-        }
+        operationAbort.abort();
+        await Promise.allSettled([client.close(), transport.close()]);
       }
     }
 

@@ -45,6 +45,29 @@ export default function ChatPage() {
   const [thinkingLevel, setThinkingLevel] = useState<'normal' | 'deep'>('deep');
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const isMountedRef = useRef(true);
+  const activeStreamAbortRef = useRef<AbortController | null>(null);
+  const activeReaderRef = useRef<ReadableStreamDefaultReader<Uint8Array> | null>(null);
+  const ticketTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Release active SSE stream, reader lock, and timers on unmount
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      activeStreamAbortRef.current?.abort();
+      activeStreamAbortRef.current = null;
+      const reader = activeReaderRef.current;
+      activeReaderRef.current = null;
+      if (reader) {
+        void reader.cancel().catch(() => undefined);
+      }
+      if (ticketTimerRef.current) {
+        clearTimeout(ticketTimerRef.current);
+        ticketTimerRef.current = null;
+      }
+    };
+  }, []);
 
   // Close mobile sidebar drawer on Escape
   useEffect(() => {
@@ -59,6 +82,7 @@ export default function ChatPage() {
   const loadThreads = async () => {
     try {
       const list = await fetchConversations();
+      if (!isMountedRef.current) return;
       setConversations(list);
     } catch (err) {
       console.warn('Failed to load conversation history:', err);
@@ -78,6 +102,7 @@ export default function ChatPage() {
     setIsMobileDrawerOpen(false);
     try {
       const detail = await fetchConversationDetail(threadId);
+      if (!isMountedRef.current) return;
       setActiveConversationId(detail.id);
       if (detail.messages && detail.messages.length > 0) {
         setMessages(
@@ -239,6 +264,10 @@ export default function ChatPage() {
     ]);
     setIsStreaming(true);
 
+    activeStreamAbortRef.current?.abort();
+    const streamAbortController = new AbortController();
+    activeStreamAbortRef.current = streamAbortController;
+
     try {
       if (isMixedContentBlocked()) {
         throw new Error(
@@ -258,6 +287,7 @@ export default function ChatPage() {
       const response = await fetch(`${API_BASE_URL}/api/chat/stream`, {
         method: 'POST',
         headers,
+        signal: streamAbortController.signal,
         body: JSON.stringify({
           messages: [...recentHistory, { role: 'user', content: query }],
           modelProvider: selectedModel.provider,
@@ -279,28 +309,56 @@ export default function ChatPage() {
       }
 
       const reader = response.body.getReader();
+      activeReaderRef.current = reader;
       const decoder = new TextDecoder();
       const parser = createSseLineParser();
       const streamRef = { content: '' };
 
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        const events = parser.push(decoder.decode(value, { stream: true }));
-        for (const event of events) {
-          applySseEvent(assistantMsgId, event, streamRef);
+      try {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done || streamAbortController.signal.aborted || !isMountedRef.current) break;
+          const events = parser.push(decoder.decode(value, { stream: true }));
+          for (const event of events) {
+            applySseEvent(assistantMsgId, event, streamRef);
+          }
+        }
+
+        if (!streamAbortController.signal.aborted && isMountedRef.current) {
+          // Flush any final partial line
+          for (const event of parser.flush()) {
+            applySseEvent(assistantMsgId, event, streamRef);
+          }
+        }
+      } finally {
+        if (activeReaderRef.current === reader) {
+          activeReaderRef.current = null;
+        }
+        try {
+          if (streamAbortController.signal.aborted || !isMountedRef.current) {
+            await reader.cancel();
+          }
+        } catch {
+          // Ignore cancel errors on closed stream
+        }
+        try {
+          reader.releaseLock();
+        } catch {
+          // Ignore if lock already released
         }
       }
 
-      // Flush any final partial line
-      for (const event of parser.flush()) {
-        applySseEvent(assistantMsgId, event, streamRef);
+      if (streamAbortController.signal.aborted || !isMountedRef.current) {
+        return;
       }
 
       if (!streamRef.content.trim()) {
         throw new Error('Empty stream response received from backend.');
       }
     } catch (err) {
+      if (streamAbortController.signal.aborted || !isMountedRef.current) {
+        return;
+      }
       markOfflineDemoMode(true);
       console.warn('Backend stream error, using client-side simulated answer:', err);
       const demoAnswer = `Based on **Company Remote Work & VPN Setup Handbook** [1], all employees connecting to internal database clusters must install the WireGuard VPN client and authenticate using single sign-on (SSO).\n\nIf you encounter connection drops, verify your IP is whitelisted on the internal portal.`;
@@ -334,7 +392,12 @@ export default function ChatPage() {
         ),
       );
     } finally {
-      setIsStreaming(false);
+      if (activeStreamAbortRef.current === streamAbortController) {
+        activeStreamAbortRef.current = null;
+      }
+      if (isMountedRef.current) {
+        setIsStreaming(false);
+      }
     }
   };
 
@@ -368,8 +431,14 @@ export default function ChatPage() {
         priority: 'MEDIUM',
         category: 'IT',
       });
+      if (!isMountedRef.current) return;
       setTicketSubmittedMsg(res.message);
-      setTimeout(() => {
+      if (ticketTimerRef.current) {
+        clearTimeout(ticketTimerRef.current);
+      }
+      ticketTimerRef.current = setTimeout(() => {
+        ticketTimerRef.current = null;
+        if (!isMountedRef.current) return;
         setTicketModalOpen(false);
         setTicketSubmittedMsg(null);
         setTicketTitle('');

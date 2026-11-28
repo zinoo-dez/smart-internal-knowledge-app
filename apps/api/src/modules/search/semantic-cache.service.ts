@@ -48,7 +48,10 @@ export class SemanticCacheService implements OnModuleInit, OnModuleDestroy {
 
   private readonly COSINE_SIMILARITY_THRESHOLD = 0.96;
   private readonly MAX_ENTRIES_PER_PARTITION = 250;
+  private readonly MAX_PARTITIONS = 200;
+  private readonly MAX_METRIC_ORGS = 5000;
   private readonly REDIS_CACHE_TTL_SECONDS = 604800; // 7 days TTL
+  private readonly IN_MEMORY_TTL_MS = 604800 * 1000; // 7 days TTL matching Redis
 
   constructor(@Optional() customRedis?: Redis) {
     if (customRedis) {
@@ -104,12 +107,22 @@ export class SemanticCacheService implements OnModuleInit, OnModuleDestroy {
 
   async onModuleDestroy(): Promise<void> {
     if (this.redisClient) {
+      const client = this.redisClient;
+      this.redisClient = null;
+      this.isRedisConnected = false;
       try {
-        await this.redisClient.quit();
+        await client.quit();
       } catch {
-        this.redisClient.disconnect();
+        client.disconnect();
+      } finally {
+        if (typeof client.removeAllListeners === 'function') {
+          client.removeAllListeners();
+        }
       }
     }
+    this.cacheStore.clear();
+    this.hitCounter.clear();
+    this.missCounter.clear();
   }
 
   /**
@@ -269,10 +282,10 @@ export class SemanticCacheService implements OnModuleInit, OnModuleDestroy {
       language,
     };
 
-    // 1. Update in-memory store
-    const existingEntries = this.cacheStore.get(partitionKey) || [];
+    // 1. Update in-memory store (bounded LRU partitions + TTL pruning)
+    const existingEntries = this.pruneExpiredEntries(this.cacheStore.get(partitionKey) || []);
     const updated = [newEntry, ...existingEntries].slice(0, this.MAX_ENTRIES_PER_PARTITION);
-    this.cacheStore.set(partitionKey, updated);
+    this.setPartitionEntries(partitionKey, updated);
 
     // 2. Persist to Redis if available
     if (this.isRedisConnected && this.redisClient) {
@@ -407,6 +420,24 @@ export class SemanticCacheService implements OnModuleInit, OnModuleDestroy {
     return dotProduct / (Math.sqrt(normA) * Math.sqrt(normB));
   }
 
+  private pruneExpiredEntries(entries: SemanticCacheEntry[], now: number = Date.now()): SemanticCacheEntry[] {
+    return entries.filter((entry) => now - entry.createdAt <= this.IN_MEMORY_TTL_MS);
+  }
+
+  private setPartitionEntries(partitionKey: string, entries: SemanticCacheEntry[]): void {
+    const fresh = this.pruneExpiredEntries(entries).slice(0, this.MAX_ENTRIES_PER_PARTITION);
+    this.cacheStore.delete(partitionKey);
+    if (fresh.length === 0) {
+      return;
+    }
+    this.cacheStore.set(partitionKey, fresh);
+    while (this.cacheStore.size > this.MAX_PARTITIONS) {
+      const oldestKey = this.cacheStore.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.cacheStore.delete(oldestKey);
+    }
+  }
+
   private async loadPartitionEntries(partitionKey: string): Promise<SemanticCacheEntry[]> {
     // 1. Check Redis if active
     if (this.isRedisConnected && this.redisClient) {
@@ -424,8 +455,8 @@ export class SemanticCacheService implements OnModuleInit, OnModuleDestroy {
             })
             .filter((e): e is SemanticCacheEntry => e !== null);
 
-          this.cacheStore.set(partitionKey, parsed);
-          return parsed;
+          this.setPartitionEntries(partitionKey, parsed);
+          return this.cacheStore.get(partitionKey) || [];
         }
       } catch (err: unknown) {
         const error = err as Error;
@@ -433,15 +464,34 @@ export class SemanticCacheService implements OnModuleInit, OnModuleDestroy {
       }
     }
 
-    // 2. Return from in-memory fallback
-    return this.cacheStore.get(partitionKey) || [];
+    // 2. Return from in-memory fallback (pruning expired entries and refreshing LRU position)
+    const cached = this.cacheStore.get(partitionKey);
+    if (!cached) return [];
+    const fresh = this.pruneExpiredEntries(cached);
+    this.cacheStore.delete(partitionKey);
+    if (fresh.length === 0) {
+      return [];
+    }
+    this.cacheStore.set(partitionKey, fresh);
+    return fresh;
+  }
+
+  private incrementBoundedCounter(counter: Map<string, number>, orgId: string): void {
+    const nextValue = (counter.get(orgId) || 0) + 1;
+    counter.delete(orgId);
+    counter.set(orgId, nextValue);
+    while (counter.size > this.MAX_METRIC_ORGS) {
+      const oldestKey = counter.keys().next().value;
+      if (oldestKey === undefined) break;
+      counter.delete(oldestKey);
+    }
   }
 
   private recordHit(orgId: string): void {
-    this.hitCounter.set(orgId, (this.hitCounter.get(orgId) || 0) + 1);
+    this.incrementBoundedCounter(this.hitCounter, orgId);
   }
 
   private recordMiss(orgId: string): void {
-    this.missCounter.set(orgId, (this.missCounter.get(orgId) || 0) + 1);
+    this.incrementBoundedCounter(this.missCounter, orgId);
   }
 }
