@@ -3,6 +3,7 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import {
+  AuditAction,
   Department,
   DocumentSource,
   FeedbackType,
@@ -14,6 +15,8 @@ import {
   UserRole,
 } from '@knowledge/shared';
 import { GlobalExceptionsFilter } from '../common/filters/http-exception.filter';
+import { AuditLogsController } from '../modules/audit/audit-log.controller';
+import { AuditLogService } from '../modules/audit/audit-log.service';
 import { AuthController } from '../modules/auth/auth.controller';
 import { AuthService } from '../modules/auth/auth.service';
 import { ClerkAuthGuard } from '../modules/auth/guards/clerk-auth.guard';
@@ -31,9 +34,11 @@ import { EmbeddingService } from '../modules/documents/services/embedding.servic
 import { IngestionProcessor } from '../modules/documents/workers/ingestion.processor';
 import { FeedbackController } from '../modules/feedback/feedback.controller';
 import { FeedbackService } from '../modules/feedback/feedback.service';
+import { HealthController } from '../modules/health/health.controller';
 import { PrismaService } from '../modules/prisma/prisma.service';
 import { HybridSearchService } from '../modules/search/hybrid-search.service';
 import { SearchController } from '../modules/search/search.controller';
+import { SemanticCacheService } from '../modules/search/semantic-cache.service';
 
 interface StoredDocument {
   id: string;
@@ -92,6 +97,17 @@ interface RawSearchRow {
   relevance_score: number;
 }
 
+interface StoredAuditLog {
+  id: string;
+  organizationId: string;
+  userId: string;
+  action: string;
+  resource: string;
+  details: Record<string, unknown> | null;
+  createdAt: Date;
+  user: { email: string; name: string | null };
+}
+
 describe('Main Features HTTP Integration & Security Suite (Supertest)', () => {
   let app: INestApplication;
   let adminToken: string;
@@ -99,6 +115,7 @@ describe('Main Features HTTP Integration & Security Suite (Supertest)', () => {
   let documentsStore: StoredDocument[];
   let conversationsStore: StoredConversation[];
   let queryLogsStore: StoredQueryLog[];
+  let auditLogsStore: StoredAuditLog[];
   let feedbackCount: number;
   let ticketCounter: number;
 
@@ -108,6 +125,18 @@ describe('Main Features HTTP Integration & Security Suite (Supertest)', () => {
 
   const mockRagAgentService = {
     streamChat: vi.fn(),
+  };
+
+  const mockSemanticCacheService = {
+    ping: vi.fn<() => Promise<'connected' | 'offline' | 'unconfigured'>>(),
+    invalidate: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+    getStats: vi.fn().mockReturnValue({
+      hits: 0,
+      misses: 0,
+      hitRate: 0,
+      totalCachedEntries: 0,
+      estimatedTokensSaved: 0,
+    }),
   };
 
   const mockPrismaClient = {
@@ -330,25 +359,89 @@ describe('Main Features HTTP Integration & Security Suite (Supertest)', () => {
       ),
       count: vi.fn(async () => ticketCounter),
     },
+    auditLog: {
+      create: vi.fn(
+        async (args: {
+          data: {
+            organizationId: string;
+            userId: string;
+            action: string;
+            resource: string;
+            details?: Record<string, unknown>;
+          };
+        }) => {
+          const created: StoredAuditLog = {
+            id: `aud-${auditLogsStore.length + 1}`,
+            organizationId: args.data.organizationId,
+            userId: args.data.userId,
+            action: args.data.action,
+            resource: args.data.resource,
+            details: args.data.details ?? null,
+            createdAt: new Date('2026-11-20T04:00:00Z'),
+            user: { email: 'admin@company.internal', name: 'Alpha Admin' },
+          };
+          auditLogsStore.push(created);
+          return created;
+        },
+      ),
+      count: vi.fn(async (args: { where: { organizationId: string; action?: string } }) => {
+        return auditLogsStore.filter((row) => {
+          if (row.organizationId !== args.where.organizationId) return false;
+          if (args.where.action && row.action !== args.where.action) return false;
+          return true;
+        }).length;
+      }),
+      findMany: vi.fn(
+        async (args: {
+          where: { organizationId: string; action?: string };
+          skip?: number;
+          take?: number;
+        }) => {
+          const filtered = auditLogsStore.filter((row) => {
+            if (row.organizationId !== args.where.organizationId) return false;
+            if (args.where.action && row.action !== args.where.action) return false;
+            return true;
+          });
+          const start = args.skip ?? 0;
+          const end = args.take !== undefined ? start + args.take : undefined;
+          return filtered.slice(start, end);
+        },
+      ),
+      groupBy: vi.fn(async (args: { where: { organizationId: string } }) => {
+        const counts = new Map<string, number>();
+        for (const row of auditLogsStore) {
+          if (row.organizationId !== args.where.organizationId) continue;
+          counts.set(row.action, (counts.get(row.action) ?? 0) + 1);
+        }
+        return Array.from(counts.entries()).map(([action, count]) => ({
+          action,
+          _count: { _all: count },
+        }));
+      }),
+    },
   };
 
   beforeAll(async () => {
     const moduleRef = await Test.createTestingModule({
       controllers: [
         AuthController,
+        AuditLogsController,
         BillingController,
         SearchController,
         DocumentsController,
         ChatController,
         FeedbackController,
+        HealthController,
       ],
       providers: [
         { provide: PrismaService, useValue: { client: mockPrismaClient } },
         AuthService,
+        AuditLogService,
         ClerkAuthGuard,
         RolesGuard,
         BillingService,
         { provide: EmbeddingService, useValue: mockEmbeddingService },
+        { provide: SemanticCacheService, useValue: mockSemanticCacheService },
         HybridSearchService,
         DataSanitizerService,
         {
@@ -386,6 +479,7 @@ describe('Main Features HTTP Integration & Security Suite (Supertest)', () => {
     vi.clearAllMocks();
     feedbackCount = 0;
     ticketCounter = 0;
+    mockSemanticCacheService.ping.mockResolvedValue('connected');
     mockEmbeddingService.embedText.mockResolvedValue([0.1, 0.2, 0.3]);
     mockPrismaClient.$queryRawUnsafe.mockResolvedValue([
       {
@@ -501,6 +595,39 @@ describe('Main Features HTTP Integration & Security Suite (Supertest)', () => {
         createdAt: new Date('2026-11-20T02:00:00Z'),
         resolvedAt: null,
         user: { email: 'beta@other.internal' },
+      },
+    ];
+
+    auditLogsStore = [
+      {
+        id: 'aud-alpha-1',
+        organizationId: 'org-alpha-id',
+        userId: 'db-dev-admin-01',
+        action: AuditAction.PII_FLAGGED,
+        resource: '=CMD("calc")',
+        details: { redactions: 2 },
+        createdAt: new Date('2026-11-20T03:00:00Z'),
+        user: { email: 'admin@company.internal', name: 'Alpha Admin' },
+      },
+      {
+        id: 'aud-alpha-2',
+        organizationId: 'org-alpha-id',
+        userId: 'db-dev-admin-01',
+        action: AuditAction.DOCUMENT_INGESTED,
+        resource: 'doc-1',
+        details: { title: 'Engineering VPN Guide' },
+        createdAt: new Date('2026-11-20T02:30:00Z'),
+        user: { email: 'admin@company.internal', name: 'Alpha Admin' },
+      },
+      {
+        id: 'aud-beta-1',
+        organizationId: 'org-beta-id',
+        userId: 'db-beta-admin',
+        action: AuditAction.DOCUMENT_DELETED,
+        resource: 'doc-beta-org',
+        details: null,
+        createdAt: new Date('2026-11-20T02:00:00Z'),
+        user: { email: 'beta@other.internal', name: 'Beta Admin' },
       },
     ];
   });
@@ -842,6 +969,88 @@ describe('Main Features HTTP Integration & Security Suite (Supertest)', () => {
 
       expect(assignRes.body).toEqual({ success: true });
       expect(queryLogsStore[0]?.assignedTo).toBe('platform-team@company.internal');
+    });
+  });
+
+  describe('6. Compliance Audit Logs & CSV Export (/api/admin/audit-logs)', () => {
+    it('enforces auth, ADMIN RBAC, and strict query DTO validation on GET /api/admin/audit-logs', async () => {
+      await request(app.getHttpServer()).get('/api/admin/audit-logs').expect(401);
+
+      await request(app.getHttpServer())
+        .get('/api/admin/audit-logs')
+        .set('x-mock-user-id', 'member-eng-01')
+        .set('x-mock-role', UserRole.MEMBER)
+        .expect(403);
+
+      // Boundary violations & non-whitelisted query parameters rejected with 400
+      await request(app.getHttpServer())
+        .get('/api/admin/audit-logs?limit=500')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(400);
+
+      await request(app.getHttpServer())
+        .get('/api/admin/audit-logs?page=0')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(400);
+
+      await request(app.getHttpServer())
+        .get('/api/admin/audit-logs?organizationId=org-beta-id')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(400);
+    });
+
+    it('returns tenant-isolated paginated audit logs with summary metrics and formula-safe CSV export', async () => {
+      const listRes = await request(app.getHttpServer())
+        .get('/api/admin/audit-logs?page=1&limit=10')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+
+      expect(listRes.body.total).toBe(2);
+      expect(listRes.body.items).toHaveLength(2);
+      expect(
+        listRes.body.items.every((row: { organizationId: string }) => row.organizationId === 'org-alpha-id'),
+      ).toBe(true);
+      expect(listRes.body.summary).toEqual({
+        piiRedactions: 1,
+        documentOperations: 1,
+        governanceActions: 0,
+      });
+
+      const exportRes = await request(app.getHttpServer())
+        .get('/api/admin/audit-logs/export')
+        .set('Authorization', `Bearer ${adminToken}`)
+        .expect(200);
+
+      expect(exportRes.headers['content-type']).toContain('text/csv');
+      expect(exportRes.headers['content-disposition']).toMatch(
+        /^attachment; filename="audit-logs-\d{4}-\d{2}-\d{2}\.csv"$/,
+      );
+      expect(exportRes.text).toContain('"\'=CMD(""calc"")"');
+      expect(exportRes.text).not.toContain('doc-beta-org');
+    });
+  });
+
+  describe('7. Health Probes (/health & /api/health)', () => {
+    it('returns 200 healthy, 200 degraded on offline Redis, and 503 unhealthy on database failure', async () => {
+      const healthyRes = await request(app.getHttpServer()).get('/health').expect(200);
+      expect(healthyRes.body).toMatchObject({
+        status: 'healthy',
+        services: { database: 'connected', redis: 'connected' },
+      });
+
+      mockSemanticCacheService.ping.mockResolvedValueOnce('offline');
+      const degradedRes = await request(app.getHttpServer()).get('/api/health').expect(200);
+      expect(degradedRes.body).toMatchObject({
+        status: 'degraded',
+        services: { database: 'connected', redis: 'offline' },
+      });
+
+      mockPrismaClient.$queryRawUnsafe.mockRejectedValueOnce(new Error('PG connection refused'));
+      const unhealthyRes = await request(app.getHttpServer()).get('/api/health').expect(503);
+      expect(unhealthyRes.body).toMatchObject({
+        status: 'unhealthy',
+        services: { database: 'error' },
+      });
     });
   });
 });
