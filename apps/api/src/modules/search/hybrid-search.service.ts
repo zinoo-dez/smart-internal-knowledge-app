@@ -166,12 +166,22 @@ export class HybridSearchService {
     } catch (err: unknown) {
       const error = err as Error;
       this.logger.warn(`Native Postgres hybrid query fallback: ${error.message}`);
-      
+
       try {
+        const keywords = dto.query
+          .split(/\s+/)
+          .map((w) => w.replace(/[^\p{L}\p{N}_-]/gu, ''))
+          .filter((w) => w.length >= 3)
+          .slice(0, 5);
+        const contentFilter =
+          keywords.length > 0
+            ? { OR: keywords.map((kw) => ({ content: { contains: kw, mode: 'insensitive' as const } })) }
+            : { content: { contains: dto.query, mode: 'insensitive' as const } };
+
         const fallbackChunks = await this.prisma.client.documentChunk.findMany({
           where: {
             organizationId: tenant.organizationId,
-            content: { contains: dto.query, mode: 'insensitive' },
+            ...contentFilter,
             ...(isAdmin
               ? {}
               : {

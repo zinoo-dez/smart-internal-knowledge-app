@@ -6,8 +6,11 @@ import {
   AIModelProvider,
   Department,
   DocumentCitation,
+  HybridAiSource,
+  HybridAiTier,
   McpToolSummary,
   ModelComplexityTier,
+  PendingActionPayload,
   TenantContext,
 } from '@knowledge/shared';
 import { PrismaService } from '../prisma/prisma.service';
@@ -35,6 +38,8 @@ import {
 import { GroundingEvaluatorService } from './services/grounding-evaluator.service';
 import { QueryRewriterService } from './services/query-rewriter.service';
 import { McpToolLoopService } from './services/mcp-tool-loop.service';
+import { OkfRouteResult, OkfRouterService } from './services/okf-router.service';
+import { HitlActionService } from './services/hitl-action.service';
 import { FollowUpStreamFilter } from './utils/follow-up-stream-filter';
 
 const RESEARCH_MODE_DIRECTIVE = `<research_mode_directive>
@@ -73,6 +78,7 @@ export class RagAgentService {
   private readonly grounding: GroundingEvaluatorService;
   private readonly queryRewriter: QueryRewriterService;
   private readonly mcpToolLoop: McpToolLoopService;
+  private readonly okfRouter: OkfRouterService;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -90,6 +96,8 @@ export class RagAgentService {
     @Optional() groundingEvaluatorService?: GroundingEvaluatorService,
     @Optional() queryRewriterService?: QueryRewriterService,
     @Optional() mcpToolLoopService?: McpToolLoopService,
+    @Optional() okfRouterService?: OkfRouterService,
+    @Optional() private readonly hitlActionService?: HitlActionService,
   ) {
     this.router = modelRouterService || new ModelRouterService();
     this.promptSecurity = promptSecurityService || new PromptSecurityService();
@@ -100,6 +108,37 @@ export class RagAgentService {
       queryRewriterService || new QueryRewriterService(this.router, this.promptSecurity);
     this.mcpToolLoop =
       mcpToolLoopService || new McpToolLoopService(this.router, this.promptSecurity);
+    this.okfRouter = okfRouterService || new OkfRouterService();
+  }
+
+  public sanitizeMarkdownExfiltration(markdown: string): string {
+    if (!markdown) return markdown;
+    return markdown
+      // Strip dangerous HTML tags
+      .replace(/<\/?(script|iframe|object|embed|svg|style)[^>]*>/gi, '')
+      // Strip inline event handlers
+      .replace(/\son[a-z]+\s*=\s*(['"]).*?\1/gi, '')
+      // Neutralize javascript: and data: URIs inside markdown links
+      .replace(/\[([^\]]+)\]\(\s*(?:javascript|data):[^)]*\)/gi, '[$1](#blocked-uri)')
+      // Strip external markdown image URLs to prevent indirect-injection data exfiltration
+      .replace(/!\[([^\]]*)\]\(\s*https?:\/\/[^)]+\)/gi, '[image: $1]');
+  }
+
+  public emitStructuredTelemetryLog(payload: {
+    tier: HybridAiTier;
+    route_reason: string;
+    okf_score: number;
+    chunks_retrieved: number;
+    tools_called: string[];
+    latency_ms: number;
+    tokens_used: number | null;
+  }): void {
+    this.logger.log(
+      JSON.stringify({
+        event: 'ai_request_telemetry',
+        ...payload,
+      }),
+    );
   }
 
   // --- Backwards-compatible public façades delegating to focused services ---
@@ -798,6 +837,52 @@ export class RagAgentService {
       const isToolsMode = plan.mode === 'tools';
       const isResearchMode = plan.mode === 'research';
 
+      // 2A. Tier 1 Deterministic OKF Router ($0, <10ms, 0 LLM calls)
+      const okfRoute: OkfRouteResult = this.okfRouter.route(sanitizedUserMessage, tenant);
+      if (!isToolsMode && !isResearchMode && okfRoute.decision === 'tier1_okf' && okfRoute.matchedEntry) {
+        const entry = okfRoute.matchedEntry;
+        const okfReply = this.sanitizeMarkdownExfiltration(
+          this.okfRouter.getLocalizedReply(entry, okfRoute.language),
+        );
+        const okfSources: HybridAiSource[] = [
+          {
+            id: entry.id,
+            title: okfRoute.language === 'my' && entry.topicMy ? entry.topicMy : entry.topic,
+            ui_route: entry.uiRoute,
+          },
+        ];
+        res.write(`data: ${JSON.stringify({ type: 'citations', citations: [] })}\n\n`);
+        await this.streamSyntheticResponse(okfReply, res, checkAborted);
+        const latencyMs = Date.now() - startTime;
+        this.emitStructuredTelemetryLog({
+          tier: 'okf',
+          route_reason: okfRoute.routeReason,
+          okf_score: okfRoute.topScore,
+          chunks_retrieved: 0,
+          tools_called: [],
+          latency_ms: latencyMs,
+          tokens_used: 0,
+        });
+        res.write(
+          `data: ${JSON.stringify({
+            type: 'done',
+            tier: 'okf',
+            domain: entry.domain,
+            confidence: okfRoute.topScore,
+            sources: okfSources,
+            meta: { latency_ms: latencyMs, tokens_used: 0 },
+            latencyMs,
+            promptTokens: 0,
+            completionTokens: 0,
+            totalTokens: 0,
+            cacheReadTokens: 0,
+            mode: plan.mode,
+            thinkingLevel: plan.thinkingLevel,
+          })}\n\n`,
+        );
+        return;
+      }
+
       const {
         model: primaryChatModel,
         provider: initialProvider,
@@ -873,7 +958,7 @@ export class RagAgentService {
       let dynamicPromptChars = PromptSecurityService.STATIC_SYSTEM_INSTRUCTIONS.length + historyChars + sanitizedUserMessage.length;
       const canaryToken = `CANARY-${Math.random().toString(36).substring(2, 10).toUpperCase()}`;
 
-      // 4. Mode-gated native MCP tool calling (ONLY when dto.mode === 'tools')
+      // 4. Mode-gated native MCP tool calling (ONLY when dto.mode === 'tools' or Tier 3 live intent)
       let activeMcpTools: McpToolSummary[] = [];
       let mcpHandled: {
         text: string;
@@ -881,7 +966,10 @@ export class RagAgentService {
         usage?: TokenUsageMetrics;
         providerUsed?: string;
         modelUsed?: string;
+        pendingAction?: PendingActionPayload;
+        toolName?: string;
       } | null = null;
+      let usedOfflineFallback = false;
       if (isToolsMode && this.mcpService) {
         try {
           activeMcpTools = await this.mcpService.getActiveToolsForTenant(tenant);
@@ -925,9 +1013,23 @@ export class RagAgentService {
           });
         }
 
+        const okfContextSeed =
+          okfRoute.topCandidates.length > 0
+            ? `\n\n<okf_knowledge_context>\n${okfRoute.topCandidates
+                .map(
+                  (c) =>
+                    `[${c.entry.id}] ${c.entry.topic}: ${
+                      okfRoute.language === 'my' && c.entry.contentMy
+                        ? c.entry.contentMy
+                        : c.entry.content
+                    }`,
+                )
+                .join('\n')}\n</okf_knowledge_context>`
+            : '';
+
         const contextPayload = isResearchMode
-          ? `${formatted.contextBlocks}\n\n${RESEARCH_MODE_DIRECTIVE}`
-          : formatted.contextBlocks;
+          ? `${formatted.contextBlocks}${okfContextSeed}\n\n${RESEARCH_MODE_DIRECTIVE}`
+          : `${formatted.contextBlocks}${okfContextSeed}`;
         dynamicPromptChars += contextPayload.length;
 
         const safeUserQuery = this.promptSecurity.escapeXmlDelimiters(sanitizedUserMessage);
@@ -951,23 +1053,39 @@ export class RagAgentService {
         );
 
         if (streamed.success) {
-          fullResponseText = streamed.text;
+          fullResponseText = this.sanitizeMarkdownExfiltration(streamed.text);
           llmFollowUps = streamed.followUpQuestions;
           activeProvider = streamed.providerUsed;
           activeModelName = streamed.modelUsed;
           usageMetrics = streamed.usage;
         } else {
-          fullResponseText = this.grounding.generateSynthesizedAnswer(
+          usedOfflineFallback = true;
+          const synthesized = this.grounding.generateSynthesizedAnswer(
             sanitizedUserMessage,
             citations,
+          );
+          fullResponseText = this.sanitizeMarkdownExfiltration(
+            okfRoute.matchedEntry
+              ? `${synthesized}\n\n${this.okfRouter.getOfflineFallbackMessage(okfRoute.language, okfRoute.matchedEntry)}`
+              : synthesized,
           );
           await this.streamSyntheticResponse(fullResponseText, res, checkAborted);
         }
       } else {
-        fullResponseText = await this.buildNoCitationsFallback(
+        const noCitationsText = await this.buildNoCitationsFallback(
           lastUserMessage,
           sanitizedUserMessage,
         );
+        if (!primaryChatModel) {
+          usedOfflineFallback = true;
+          fullResponseText = this.sanitizeMarkdownExfiltration(
+            okfRoute.matchedEntry && okfRoute.topScore >= 0.4
+              ? `${noCitationsText}\n\n${this.okfRouter.getOfflineFallbackMessage(okfRoute.language, okfRoute.matchedEntry)}`
+              : noCitationsText,
+          );
+        } else {
+          fullResponseText = this.sanitizeMarkdownExfiltration(noCitationsText);
+        }
         await this.streamSyntheticResponse(fullResponseText, res, checkAborted);
       }
 
@@ -1109,10 +1227,46 @@ export class RagAgentService {
         llmFollowUps.length > 0
           ? llmFollowUps
           : this.generateFollowUpSuggestions(sanitizedUserMessage, citations);
+      const responseTier: HybridAiTier = usedOfflineFallback
+        ? 'okf_fallback'
+        : mcpHandled !== null || okfRoute.decision === 'tier3_agent'
+          ? 'agent'
+          : 'rag';
+      const envelopeSources: HybridAiSource[] = [
+        ...okfRoute.topCandidates.map((c) => ({
+          id: c.entry.id,
+          title: okfRoute.language === 'my' && c.entry.topicMy ? c.entry.topicMy : c.entry.topic,
+          ui_route: c.entry.uiRoute,
+        })),
+        ...citations.map((c) => ({
+          id: c.chunkId,
+          title: c.documentTitle,
+          ui_route: c.sourceUrl,
+        })),
+      ];
+      this.emitStructuredTelemetryLog({
+        tier: responseTier,
+        route_reason: okfRoute.routeReason,
+        okf_score: okfRoute.topScore,
+        chunks_retrieved: citations.length,
+        tools_called: mcpHandled?.toolName ? [mcpHandled.toolName] : [],
+        latency_ms: latencyMs,
+        tokens_used: finalUsage.totalTokens,
+      });
+
       res.write(`data: ${JSON.stringify({ type: 'follow_ups', questions: followUps })}\n\n`);
       res.write(
         `data: ${JSON.stringify({
           type: 'done',
+          tier: responseTier,
+          domain: okfRoute.matchedEntry?.domain || 'general',
+          confidence: usedOfflineFallback ? 'okf_fallback' : okfRoute.topScore || faithfulnessScore / 100,
+          sources: envelopeSources,
+          pending_action: mcpHandled?.pendingAction,
+          meta: {
+            latency_ms: latencyMs,
+            tokens_used: finalUsage.totalTokens,
+          },
           queryLogId,
           conversationId: persistentConvId,
           latencyMs,
@@ -1374,11 +1528,14 @@ export class RagAgentService {
     usage?: TokenUsageMetrics;
     providerUsed?: string;
     modelUsed?: string;
+    pendingAction?: PendingActionPayload;
+    toolName?: string;
   } | null> {
     if (!activeMcpTools.length || !this.mcpClientManager) {
       return null;
     }
 
+    const loopBreaker = this.mcpToolLoop.createLoopBreaker();
     const selection = await this.mcpToolLoop.selectToolForExecution(
       sanitizedQuery,
       activeMcpTools,
@@ -1389,6 +1546,11 @@ export class RagAgentService {
       return null;
     }
     const { tool: matchedTool, args: toolArgs } = selection;
+    const loopCheck = loopBreaker.tryAcquire(matchedTool.name, toolArgs);
+    if (!loopCheck.allowed) {
+      this.logger.warn(`MCP loop breaker triggered: ${loopCheck.reason}`);
+      return null;
+    }
 
     res.write(
       `data: ${JSON.stringify({
@@ -1402,12 +1564,30 @@ export class RagAgentService {
     const isMy = this.isMyanmarQuery(sanitizedQuery);
 
     if (matchedTool.requireApproval) {
+      const summary = `Execute mutating tool "${matchedTool.name}" on server "${matchedTool.serverId}"`;
+      const pendingAction: PendingActionPayload = this.hitlActionService
+        ? await this.hitlActionService.createPendingAction(tenant, {
+            kind: 'mcp',
+            serverId: matchedTool.serverId,
+            toolName: matchedTool.name,
+            args: toolArgs,
+            summary,
+          })
+        : {
+            action_id: `action-${Date.now()}`,
+            summary,
+            args_preview: toolArgs,
+            expires_at: new Date(Date.now() + 300_000).toISOString(),
+          };
+
       res.write(
         `data: ${JSON.stringify({
           type: 'tool_approval_required',
           serverId: matchedTool.serverId,
           toolName: matchedTool.name,
-          actionId: `action-${Date.now()}`,
+          actionId: pendingAction.action_id,
+          expiresAt: pendingAction.expires_at,
+          pending_action: pendingAction,
           arguments: toolArgs,
           message: `Tool "${matchedTool.name}" requires user authorization before executing mutating operation.`,
         })}\n\n`,
@@ -1416,7 +1596,12 @@ export class RagAgentService {
         ? `ဤ action သည် \`${matchedTool.name}\` tool ဖြင့် အချက်အလက်များ ပြောင်းလဲစေနိုင်သော state-changing action ဖြစ်သဖြင့် လုပ်ဆောင်ရန် အတည်ပြုချက် လိုအပ်ပါသည်:`
         : `This action requires confirmation before executing mutating tool \`${matchedTool.name}\`:`;
       await this.streamSyntheticResponse(approvalText, res, isAborted);
-      return { text: approvalText, followUpQuestions: [] };
+      return {
+        text: approvalText,
+        followUpQuestions: [],
+        pendingAction,
+        toolName: matchedTool.name,
+      };
     }
 
     let remoteCtx:
@@ -1454,18 +1639,20 @@ export class RagAgentService {
       });
     }
 
+    const safeToolResult = this.mcpToolLoop.sanitizeToolOutput(execResult.result);
+
     res.write(
       `data: ${JSON.stringify({
         type: 'tool_result',
         toolName: matchedTool.name,
-        result: execResult.result,
+        result: safeToolResult,
         latencyMs: execResult.latencyMs,
       })}\n\n`,
     );
 
-    // Synthesize grounded natural-language answer strictly from actual execResult.result
+    // Synthesize grounded natural-language answer strictly from actual sanitized result
     const serializedResult = this.promptSecurity.escapeXmlDelimiters(
-      JSON.stringify(execResult.result, null, 2).slice(0, 6000),
+      JSON.stringify(safeToolResult, null, 2).slice(0, 6000),
     );
     const toolContextBlock = `<tool_output tool="${this.promptSecurity.escapeXmlDelimiters(matchedTool.name)}" server="${this.promptSecurity.escapeXmlDelimiters(matchedTool.serverId)}">\n${serializedResult}\n</tool_output>`;
     const safeUserQuery = this.promptSecurity.escapeXmlDelimiters(sanitizedQuery);

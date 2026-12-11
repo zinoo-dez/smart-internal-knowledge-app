@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { Check, ChevronDown, ChevronRight, Cpu, FileUp, Lock, Mic, MicOff, Plus, Send, Sparkles } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Cpu, FileUp, Lock, Mic, MicOff, Plus, Send, SlidersHorizontal } from 'lucide-react';
 import { useLanguage } from '@/context/language-context';
 import { AVAILABLE_MODELS, ModelOption } from './types';
 
@@ -359,7 +359,7 @@ export function ChatOmnibox({
                     className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg hover:bg-slate-50 text-slate-700 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
                   >
                     <span className="font-medium flex items-center gap-1.5 text-slate-700">
-                      <Sparkles className="w-3.5 h-3.5 text-blue-600" aria-hidden="true" />
+                      <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600" aria-hidden="true" />
                       <span>{t.thinkingLevel}</span>
                     </span>
                     <div className="flex items-center gap-1">

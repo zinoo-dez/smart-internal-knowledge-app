@@ -17,7 +17,7 @@ import {
   Bot,
   AlertTriangle,
   CheckCircle2,
-  Sparkles,
+  Activity,
 } from 'lucide-react';
 import { useLanguage } from '@/context/language-context';
 import { LanguageSwitcher } from '@/components/ui/language-switcher';
@@ -43,7 +43,7 @@ export default function DocsPage() {
       case 'LifeBuoy':
         return <LifeBuoy className="w-5 h-5 text-indigo-600" />;
       default:
-        return <Sparkles className="w-5 h-5 text-blue-600" />;
+        return <Activity className="w-5 h-5 text-blue-600" />;
     }
   };
 

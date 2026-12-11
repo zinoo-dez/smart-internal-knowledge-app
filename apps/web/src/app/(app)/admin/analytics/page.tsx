@@ -6,7 +6,7 @@ import {
   CheckCircle2,
   FileText,
   HelpCircle,
-  Sparkles,
+  Activity,
   TrendingUp,
   Zap,
   ShieldCheck,
@@ -142,7 +142,7 @@ export default function AnalyticsPage() {
       <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-start gap-3">
           <div className="p-2.5 rounded-lg bg-blue-600 text-white shrink-0 mt-0.5">
-            <Sparkles className="w-5 h-5" />
+            <Activity className="w-5 h-5" />
           </div>
           <div>
             <div className="font-semibold text-slate-900 text-sm">

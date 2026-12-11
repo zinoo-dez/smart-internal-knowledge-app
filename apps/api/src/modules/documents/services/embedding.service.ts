@@ -12,17 +12,31 @@ export class EmbeddingService {
   private geminiEmbedder: GoogleGenerativeAIEmbeddings | null = null;
   private readonly EXPECTED_DIMENSIONS = 768;
   private readonly EMBED_TIMEOUT_MS = Number(process.env.EMBEDDING_TIMEOUT_MS) || 15000;
+  private invalidKeyUntilMs = 0;
+  private readonly INVALID_KEY_TTL_MS = 60_000;
 
   constructor() {
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = this.validateApiKey(process.env.GEMINI_API_KEY);
     const modelName = process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001';
-    if (apiKey && !apiKey.startsWith('AIzaSy...')) {
+    if (apiKey) {
       this.geminiEmbedder = new GoogleGenerativeAIEmbeddings({
         model: modelName,
         apiKey,
         outputDimensionality: this.EXPECTED_DIMENSIONS,
       } as any);
     }
+  }
+
+  private validateApiKey(rawKey?: string): string | null {
+    if (!rawKey) return null;
+    const trimmed = rawKey.trim();
+    if (trimmed.length < 16) return null;
+    const upper = trimmed.toUpperCase();
+    if (['YOUR_', 'PLACEHOLDER', 'INVALID', 'CHANGEME', 'DUMMY'].some((m) => upper.includes(m))) {
+      return null;
+    }
+    if (trimmed.startsWith('AIzaSy...')) return null;
+    return trimmed;
   }
 
   /**
@@ -55,7 +69,7 @@ export class EmbeddingService {
   }
 
   async embedText(text: string): Promise<number[]> {
-    if (this.geminiEmbedder) {
+    if (this.geminiEmbedder && Date.now() >= this.invalidKeyUntilMs) {
       try {
         const result = await this.withTimeout(
           this.geminiEmbedder.embedQuery(text),
@@ -69,6 +83,9 @@ export class EmbeddingService {
         );
       } catch (err: unknown) {
         const error = err as Error;
+        if (/(400|401|403|api_key_invalid|invalid_api_key)/i.test(error.message)) {
+          this.invalidKeyUntilMs = Date.now() + this.INVALID_KEY_TTL_MS;
+        }
         if (this.isStrictProductionMode()) {
           this.logger.error(`Gemini query embedding failed in production: ${error.message}`);
           throw error;
@@ -79,7 +96,7 @@ export class EmbeddingService {
       }
     } else if (this.isStrictProductionMode()) {
       throw new Error(
-        'Embedding provider is not configured in production (GEMINI_API_KEY missing).',
+        'Embedding provider is unavailable in production (GEMINI_API_KEY missing or invalid).',
       );
     }
 

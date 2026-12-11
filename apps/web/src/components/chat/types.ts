@@ -1,4 +1,4 @@
-import { DocumentCitation } from '@knowledge/shared';
+import { DocumentCitation, HybridAiSource, HybridAiTier } from '@knowledge/shared';
 
 export interface ModelOption {
   id: string;
@@ -71,6 +71,9 @@ export interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   citations?: DocumentCitation[];
+  tier?: HybridAiTier;
+  confidence?: number | 'okf_fallback';
+  uiSources?: HybridAiSource[];
   queryLogId?: string;
   feedbackGiven?: 'UP' | 'DOWN';
   followUpQuestions?: string[];
@@ -83,5 +86,6 @@ export interface ChatMessage {
     status: 'running' | 'completed' | 'approval_required';
     latencyMs?: number;
     actionId?: string;
+    expiresAt?: string;
   };
 }

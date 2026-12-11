@@ -1,10 +1,18 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Calendar, Cpu, Database, Shield, Sparkles } from 'lucide-react';
-import { ConversationSummary, DocumentCitation, FeedbackType } from '@knowledge/shared';
+import { Calendar, Cpu, Database, Search, Shield } from 'lucide-react';
+import {
+  ConversationSummary,
+  DocumentCitation,
+  FeedbackType,
+  HybridAiSource,
+  HybridAiTier,
+} from '@knowledge/shared';
 import {
   API_BASE_URL,
+  cancelPendingAction,
+  confirmPendingAction,
   createSupportTicket,
   deleteConversation,
   executeMcpTool,
@@ -196,6 +204,7 @@ export default function ChatPage() {
                   arguments: data.arguments as Record<string, unknown> | undefined,
                   status: 'approval_required',
                   actionId: data.actionId ? String(data.actionId) : undefined,
+                  expiresAt: data.expiresAt ? String(data.expiresAt) : undefined,
                 },
               }
             : m,
@@ -231,11 +240,29 @@ export default function ChatPage() {
       );
     } else if (data.type === 'done') {
       const logId = typeof data.queryLogId === 'string' ? data.queryLogId : undefined;
+      const tier =
+        data.tier === 'okf' ||
+        data.tier === 'rag' ||
+        data.tier === 'agent' ||
+        data.tier === 'okf_fallback'
+          ? (data.tier as HybridAiTier)
+          : undefined;
+      const confidence =
+        typeof data.confidence === 'number' || data.confidence === 'okf_fallback'
+          ? (data.confidence as number | 'okf_fallback')
+          : undefined;
+      const uiSources = Array.isArray(data.sources)
+        ? (data.sources as HybridAiSource[])
+        : undefined;
       if (typeof data.conversationId === 'string' && !activeConversationId) {
         setActiveConversationId(data.conversationId);
       }
       setMessages((prev) =>
-        prev.map((m) => (m.id === assistantMsgId ? { ...m, queryLogId: logId } : m)),
+        prev.map((m) =>
+          m.id === assistantMsgId
+            ? { ...m, queryLogId: logId, tier, confidence, uiSources }
+            : m,
+        ),
       );
       loadThreads();
     }
@@ -462,7 +489,7 @@ export default function ChatPage() {
       text: t.suggestionDbLive,
       mode: 'tools',
     },
-    { icon: <Sparkles className="w-4 h-4" aria-hidden="true" />, text: t.suggestionMyanmarLeave },
+    { icon: <Search className="w-4 h-4" aria-hidden="true" />, text: t.suggestionMyanmarLeave },
   ];
 
   const lastUserQuery = [...messages].reverse().find((m) => m.role === 'user')?.content || '';
@@ -567,7 +594,7 @@ export default function ChatPage() {
                       : 'bg-white hover:bg-slate-100 text-slate-600 border border-slate-200/70'
                   }`}
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
+                  <Search className="w-3.5 h-3.5 text-indigo-600" aria-hidden="true" />
                   <span>{t.geminiModeResearch}</span>
                 </button>
               </div>
@@ -609,7 +636,7 @@ export default function ChatPage() {
               onApproveAction={async (msgId) => {
                 const targetMsg = messages.find((m) => m.id === msgId);
                 if (!targetMsg?.activeTool) return;
-                const { serverId, name, arguments: toolArgs } = targetMsg.activeTool;
+                const { serverId, name, arguments: toolArgs, actionId } = targetMsg.activeTool;
 
                 setMessages((prev) =>
                   prev.map((m) =>
@@ -620,14 +647,19 @@ export default function ChatPage() {
                 );
 
                 try {
-                  if (!serverId) {
-                    throw new Error('Missing MCP server identifier for tool execution.');
+                  let execRes: { toolName: string; latencyMs: number; result: unknown };
+                  if (actionId && !actionId.startsWith('action-')) {
+                    execRes = await confirmPendingAction(actionId);
+                  } else {
+                    if (!serverId) {
+                      throw new Error('Missing MCP server identifier for tool execution.');
+                    }
+                    execRes = await executeMcpTool({
+                      serverId,
+                      toolName: name,
+                      arguments: toolArgs || {},
+                    });
                   }
-                  const execRes = await executeMcpTool({
-                    serverId,
-                    toolName: name,
-                    arguments: toolArgs || {},
-                  });
                   setMessages((prev) =>
                     prev.map((m) =>
                       m.id === msgId && m.activeTool
@@ -667,7 +699,16 @@ export default function ChatPage() {
                   );
                 }
               }}
-              onRejectAction={(msgId) =>
+              onRejectAction={async (msgId) => {
+                const targetMsg = messages.find((m) => m.id === msgId);
+                const actionId = targetMsg?.activeTool?.actionId;
+                if (actionId && !actionId.startsWith('action-')) {
+                  try {
+                    await cancelPendingAction(actionId);
+                  } catch {
+                    // Best-effort server token cleanup
+                  }
+                }
                 setMessages((prev) =>
                   prev.map((m) =>
                     m.id === msgId && m.activeTool
@@ -682,8 +723,8 @@ export default function ChatPage() {
                         }
                       : m,
                   ),
-                )
-              }
+                );
+              }}
               onSelectCitation={setSelectedCitation}
               onFollowUpClick={(q) => setInput(q)}
               onFeedback={handleFeedback}

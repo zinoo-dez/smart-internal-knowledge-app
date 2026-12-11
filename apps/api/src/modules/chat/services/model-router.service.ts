@@ -54,6 +54,9 @@ export class ModelRouterService {
   // Stateful per-provider half-open circuit breaker registry (bounded LRU)
   private readonly circuitStates = new Map<string, ProviderCircuitSnapshot>();
   private readonly MAX_CIRCUIT_ENTRIES = 50;
+  // Short-TTL cache for confirmed-invalid API keys so broken credentials fail fast into fallback
+  private readonly invalidKeyUntil = new Map<string, number>();
+  private readonly INVALID_KEY_TTL_MS = 60_000;
   public readonly CIRCUIT_FAILURE_THRESHOLD =
     Number(process.env.LLM_CIRCUIT_FAILURE_THRESHOLD) || 3;
   public readonly CIRCUIT_COOLDOWN_MS =
@@ -109,6 +112,46 @@ export class ModelRouterService {
     return requested;
   }
 
+  public validateApiKey(rawKey?: string): string | null {
+    if (!rawKey) return null;
+    const trimmed = rawKey.trim();
+    if (trimmed.length < 16) return null;
+    const upper = trimmed.toUpperCase();
+    const invalidMarkers = ['YOUR_', 'PLACEHOLDER', 'INVALID', 'CHANGEME', 'DUMMY'];
+    if (invalidMarkers.some((marker) => upper.includes(marker))) {
+      return null;
+    }
+    if (
+      trimmed.startsWith('sk-test') ||
+      trimmed.startsWith('sk-...') ||
+      trimmed.startsWith('sk-ant-...') ||
+      trimmed.startsWith('AIzaSy...')
+    ) {
+      return null;
+    }
+    return trimmed;
+  }
+
+  public isProviderKeyMarkedInvalid(provider: string, now: number = Date.now()): boolean {
+    const key = provider.toUpperCase();
+    const expiresAt = this.invalidKeyUntil.get(key);
+    if (!expiresAt) return false;
+    if (now >= expiresAt) {
+      this.invalidKeyUntil.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  public markProviderKeyInvalid(provider: string, now: number = Date.now()): void {
+    const key = provider.toUpperCase();
+    if (this.invalidKeyUntil.size >= this.MAX_CIRCUIT_ENTRIES) {
+      const oldest = this.invalidKeyUntil.keys().next().value;
+      if (oldest !== undefined) this.invalidKeyUntil.delete(oldest);
+    }
+    this.invalidKeyUntil.set(key, now + this.INVALID_KEY_TTL_MS);
+  }
+
   public resolveChatModel(
     provider?: string,
     modelName?: string,
@@ -125,9 +168,13 @@ export class ModelRouterService {
       return { model: null, provider: cleanProvider, modelName: activeModel };
     }
 
+    if (this.isProviderKeyMarkedInvalid(cleanProvider)) {
+      return { model: null, provider: cleanProvider, modelName: activeModel };
+    }
+
     if (cleanProvider === AIModelProvider.OPENAI) {
-      const apiKey = process.env.OPENAI_API_KEY;
-      if (apiKey && !apiKey.startsWith('sk-test') && !apiKey.startsWith('sk-...')) {
+      const apiKey = this.validateApiKey(process.env.OPENAI_API_KEY);
+      if (apiKey) {
         return {
           model: new ChatOpenAI({
             model: activeModel,
@@ -145,8 +192,8 @@ export class ModelRouterService {
     }
 
     if (cleanProvider === AIModelProvider.CLAUDE) {
-      const apiKey = process.env.ANTHROPIC_API_KEY;
-      if (apiKey && !apiKey.startsWith('sk-ant-...')) {
+      const apiKey = this.validateApiKey(process.env.ANTHROPIC_API_KEY);
+      if (apiKey) {
         const isDeepThinking = thinkingLevel === 'deep';
         const anthropicConfig: Record<string, unknown> = {
           model: activeModel,
@@ -170,8 +217,8 @@ export class ModelRouterService {
     }
 
     // Default: Google Gemini
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (apiKey && !apiKey.startsWith('AIzaSy...')) {
+    const apiKey = this.validateApiKey(process.env.GEMINI_API_KEY);
+    if (apiKey) {
       const geminiConfig: Record<string, unknown> = {
         model: activeModel,
         apiKey,
@@ -253,6 +300,9 @@ export class ModelRouterService {
   }
 
   public isProviderAvailable(provider: string, now: number = Date.now()): boolean {
+    if (this.isProviderKeyMarkedInvalid(provider, now)) {
+      return false;
+    }
     const key = provider.toUpperCase();
     const record = this.circuitStates.get(key);
     if (!record || record.state === 'CLOSED' || record.state === 'HALF_OPEN') {
@@ -303,6 +353,14 @@ export class ModelRouterService {
     };
 
     this.setCircuitState(key, updated);
+    if (
+      errorMessage &&
+      /(401|403|api_key_invalid|invalid_api_key|incorrect api key|authentication_error)/i.test(
+        errorMessage,
+      )
+    ) {
+      this.markProviderKeyInvalid(key, now);
+    }
     if (shouldOpen) {
       this.logger.warn(
         `Circuit breaker OPENED for ${key} after ${failures} failure(s) (cooldown ${this.CIRCUIT_COOLDOWN_MS}ms): ${errorMessage || 'unknown error'}`,

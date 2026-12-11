@@ -8,6 +8,8 @@ import { PromptSecurityService } from './services/prompt-security.service';
 import { GroundingEvaluatorService } from './services/grounding-evaluator.service';
 import { QueryRewriterService } from './services/query-rewriter.service';
 import { McpToolLoopService } from './services/mcp-tool-loop.service';
+import { OkfRouterService } from './services/okf-router.service';
+import { HitlActionService } from './services/hitl-action.service';
 import { SearchModule } from '../search/search.module';
 import { AuthModule } from '../auth/auth.module';
 import { DocumentsModule } from '../documents/documents.module';
@@ -31,6 +33,8 @@ import { BillingModule } from '../billing/billing.module';
     GroundingEvaluatorService,
     QueryRewriterService,
     McpToolLoopService,
+    OkfRouterService,
+    HitlActionService,
     RagAgentService,
     AgentToolsService,
     ConversationsService,
@@ -41,6 +45,8 @@ import { BillingModule } from '../billing/billing.module';
     GroundingEvaluatorService,
     QueryRewriterService,
     McpToolLoopService,
+    OkfRouterService,
+    HitlActionService,
     RagAgentService,
     AgentToolsService,
     ConversationsService,

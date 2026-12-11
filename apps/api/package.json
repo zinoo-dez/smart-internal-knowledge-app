@@ -3,14 +3,16 @@
   "version": "1.0.0",
   "private": true,
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && mkdir -p dist/modules/chat/data && cp src/modules/chat/data/okf-knowledge.json dist/modules/chat/data/okf-knowledge.json",
     "dev": "ts-node-dev --respawn --transpile-only src/main.ts",
     "start": "node dist/main.js",
     "lint": "eslint src",
     "test": "vitest run",
     "test:watch": "vitest",
     "test:cov": "vitest run --coverage",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "okf:validate": "ts-node-dev --transpile-only src/scripts/okf-cli.ts validate",
+    "okf:sync": "ts-node-dev --transpile-only src/scripts/okf-cli.ts sync"
   },
   "dependencies": {
     "@clerk/backend": "^3.30.0",

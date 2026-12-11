@@ -951,3 +951,43 @@ export async function executeMcpTool(
   }
   return (await res.json()) as ExecuteMcpToolResponse;
 }
+
+export async function confirmPendingAction(actionId: string): Promise<{
+  actionId: string;
+  toolName: string;
+  latencyMs: number;
+  result: unknown;
+  message: string;
+}> {
+  const res = await apiFetch(`/api/chat/actions/${encodeURIComponent(actionId)}/confirm`, {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    let message = `Action confirmation failed (HTTP ${res.status})`;
+    try {
+      const errBody = (await res.json()) as { message?: string | string[] };
+      if (Array.isArray(errBody.message)) {
+        message = errBody.message.join(', ');
+      } else if (typeof errBody.message === 'string') {
+        message = errBody.message;
+      }
+    } catch {
+      // Ignore non-JSON error responses
+    }
+    throw new Error(message);
+  }
+  return await res.json();
+}
+
+export async function cancelPendingAction(actionId: string): Promise<{
+  cancelled: boolean;
+  actionId: string;
+}> {
+  const res = await apiFetch(`/api/chat/actions/${encodeURIComponent(actionId)}/cancel`, {
+    method: 'POST',
+  });
+  if (!res.ok) {
+    return { cancelled: false, actionId };
+  }
+  return await res.json();
+}

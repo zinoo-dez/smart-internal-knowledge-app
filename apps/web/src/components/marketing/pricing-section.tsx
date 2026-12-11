@@ -9,13 +9,13 @@ interface PricingSectionProps {
 
 export function PricingSection({ pricing }: PricingSectionProps) {
   return (
-    <section id="pricing" className="py-20 md:py-28 bg-slate-50/60 scroll-mt-12">
+    <section id="pricing" className="py-20 md:py-28 bg-slate-50/70 scroll-mt-20">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="text-center max-w-3xl mx-auto mb-16">
-          <h2 className="text-2xl sm:text-3xl md:text-4xl font-extrabold text-slate-900 tracking-tight mb-4">
+          <h2 className="text-2xl sm:text-3xl md:text-4xl font-extrabold text-slate-950 tracking-tight leading-[1.35] mb-4">
             {pricing.title}
           </h2>
-          <p className="text-base text-slate-600 leading-relaxed">
+          <p className="text-base text-slate-600 leading-[1.65]">
             {pricing.subtitle}
           </p>
         </div>
@@ -62,7 +62,7 @@ export function PricingSection({ pricing }: PricingSectionProps) {
 
               <Link
                 href={tier.ctaHref}
-                className={`w-full py-2.5 px-4 rounded-lg text-xs font-semibold text-center transition-colors shadow-sm block ${
+                className={`w-full min-h-[44px] flex items-center justify-center py-2.5 px-4 rounded-xl text-xs font-semibold text-center transition-colors shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
                   tier.popular
                     ? 'bg-blue-600 text-white hover:bg-blue-700'
                     : 'bg-slate-50 text-slate-800 hover:bg-slate-100 border border-slate-200'

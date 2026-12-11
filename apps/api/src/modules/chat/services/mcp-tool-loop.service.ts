@@ -1,4 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { createHash } from 'node:crypto';
 import { BaseMessage, SystemMessage } from '@langchain/core/messages';
 import { McpToolSummary } from '@knowledge/shared';
 import { ModelRouterService } from './model-router.service';
@@ -22,6 +23,7 @@ export interface MatchedMcpToolCall {
 @Injectable()
 export class McpToolLoopService {
   private readonly logger = new Logger(McpToolLoopService.name);
+  public readonly MAX_STEPS = 4;
   private readonly router: ModelRouterService;
   private readonly promptSecurity: PromptSecurityService;
 
@@ -277,5 +279,78 @@ export class McpToolLoopService {
     }
 
     return `${header}\`\`\`json\n${JSON.stringify(result, null, 2)}\n\`\`\``;
+  }
+
+  public computeCallSignature(toolName: string, args: Record<string, unknown>): string {
+    const sortedKeys = Object.keys(args).sort();
+    const canonical: Record<string, unknown> = {};
+    for (const key of sortedKeys) {
+      canonical[key] = args[key];
+    }
+    return createHash('sha256')
+      .update(`${toolName}:${JSON.stringify(canonical)}`)
+      .digest('hex');
+  }
+
+  public createLoopBreaker(maxSteps: number = this.MAX_STEPS): {
+    tryAcquire: (toolName: string, args: Record<string, unknown>) => {
+      allowed: boolean;
+      reason?: string;
+      step: number;
+    };
+  } {
+    const seen = new Set<string>();
+    let step = 0;
+    return {
+      tryAcquire: (toolName: string, args: Record<string, unknown>) => {
+        step += 1;
+        if (step > maxSteps) {
+          return {
+            allowed: false,
+            reason: `Tool loop exceeded MAX_STEPS (${maxSteps}).`,
+            step,
+          };
+        }
+        const sig = this.computeCallSignature(toolName, args);
+        if (seen.has(sig)) {
+          return {
+            allowed: false,
+            reason: 'Duplicate tool call blocked; use the previous result.',
+            step,
+          };
+        }
+        seen.add(sig);
+        return { allowed: true, step };
+      },
+    };
+  }
+
+  public sanitizeToolOutput(value: unknown, depth = 0): unknown {
+    if (depth > 5) return '[TRUNCATED]';
+    if (Array.isArray(value)) {
+      return value.slice(0, 50).map((item) => this.sanitizeToolOutput(item, depth + 1));
+    }
+    if (value && typeof value === 'object') {
+      const redactedKeys = new Set([
+        'password',
+        'passwordhash',
+        'secret',
+        'token',
+        'apikey',
+        'privatekey',
+        'stack',
+        'authorization',
+      ]);
+      const output: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        if (redactedKeys.has(k.toLowerCase())) {
+          output[k] = '[REDACTED]';
+        } else {
+          output[k] = this.sanitizeToolOutput(v, depth + 1);
+        }
+      }
+      return output;
+    }
+    return value;
   }
 }

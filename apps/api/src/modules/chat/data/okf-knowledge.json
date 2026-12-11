@@ -1,0 +1,170 @@
+{
+  "okf_version": "2.0",
+  "domain": "veriknow_internal_operations",
+  "description": "Bilingual Open Knowledge Format (OKF) deterministic intelligence for VeriKnow internal policies, SOPs, and workspace guidance.",
+  "language": ["en", "my"],
+  "last_updated": "2026-12-11",
+  "knowledge_areas": {
+    "hr": {
+      "title": "Human Resources & Leave Policies",
+      "title_my": "လူသားအရင်းအမြစ်နှင့် ခွင့်ဆိုင်ရာ မူဝါဒများ",
+      "policies": [
+        {
+          "id": "hr-001",
+          "topic": "Annual Leave Policy",
+          "topic_my": "နှစ်စဉ်လုပ်သက်ခွင့် မူဝါဒ (Annual Leave Policy)",
+          "content": "Full-time employees are entitled to 14 days of paid annual leave per calendar year, plus 10 days of paid sick leave. Leave requests of 3 or more consecutive days should be submitted at least 3 working days in advance.",
+          "content_my": "အမြဲတမ်းဝန်ထမ်းများသည် တစ်နှစ်လျှင် လစာပြည့် လုပ်သက်ခွင့် ၁၄ ရက်နှင့် ဆေးခွင့် ၁၀ ရက် ခံစားခွင့်ရှိပါသည်။ ၃ ရက်နှင့်အထက် ခွင့်ယူလိုပါက အနည်းဆုံး ရုံးဖွင့်ရက် ၃ ရက်ကြိုတင် လျှောက်ထားရပါမည်။",
+          "tags": ["leave", "annual", "sick", "holiday", "ခွင့်", "ခွင့်ရက်", "လုပ်သက်ခွင့်", "ဆေးခွင့်"],
+          "question_variants": [
+            "How many annual leave days do employees get?",
+            "What is the annual leave policy?",
+            "ဝန်ထမ်းခွင့်ရက် ဘယ်နှစ်ရက် ခံစားခွင့်ရှိလဲ",
+            "လုပ်သက်ခွင့် ဘယ်နှစ်ရက်ရလဲ"
+          ],
+          "allowed_roles": ["*"],
+          "requires_live_data": false,
+          "ui_route": "/chat"
+        },
+        {
+          "id": "hr-002",
+          "topic": "Executive Compensation & Payroll Audit Policy",
+          "topic_my": "အမှုဆောင် လစာနှင့် ငွေပေးချေမှု စစ်ဆေးရေး မူဝါဒ",
+          "content": "Executive compensation bands and payroll audit schedules are restricted to workspace administrators. Payroll runs occur on the 25th of each month with finance sign-off 48 hours prior.",
+          "content_my": "အမှုဆောင် လစာနှုန်းထားများနှင့် Payroll စစ်ဆေးမှု အချိန်ဇယားများကို Workspace Admin များသာ ကြည့်ရှုခွင့်ရှိပါသည်။ လစာပေးချေမှုကို လစဉ် ၂၅ ရက်နေ့တွင် ဆောင်ရွက်ပါသည်။",
+          "tags": ["payroll", "executive", "compensation", "salary", "audit", "လစာ", "အမှုဆောင်"],
+          "question_variants": [
+            "What is the executive compensation and payroll audit policy?",
+            "When does payroll audit sign-off happen?"
+          ],
+          "allowed_roles": ["ADMIN"],
+          "requires_live_data": false,
+          "ui_route": "/admin/audit-logs"
+        }
+      ],
+      "procedures": [],
+      "sops": [],
+      "tips": [],
+      "advice": [],
+      "advice_my": []
+    },
+    "it_security": {
+      "title": "IT Security & Access Control",
+      "title_my": "IT လုံခြုံရေးနှင့် ဝင်ရောက်ခွင့် ထိန်းချုပ်မှု",
+      "policies": [
+        {
+          "id": "sec-001",
+          "topic": "VPN & Zero-Trust Access Policy",
+          "topic_my": "VPN နှင့် Zero-Trust ဝင်ရောက်ခွင့် မူဝါဒ",
+          "content": "All remote access to internal staging or production databases requires WireGuard VPN with hardware MFA enabled. Never share API keys, service tokens, or .env credentials in chat or tickets.",
+          "content_my": "Internal staging သို့မဟုတ် production database များသို့ အဝေးမှ ဝင်ရောက်ရာတွင် MFA ပါဝင်သော WireGuard VPN ကို မဖြစ်မနေ အသုံးပြုရပါမည်။ API key များနှင့် .env လျှို့ဝှက်ချက်များကို chat သို့မဟုတ် ticket များတွင် မျှဝေခြင်း မပြုရပါ။",
+          "tags": ["vpn", "security", "mfa", "access", "wireguard", "လုံခြုံရေး", "ဝင်ရောက်ခွင့်"],
+          "question_variants": [
+            "How do I connect to internal VPN?",
+            "What is the VPN and access security policy?",
+            "VPN ဘယ်လိုချိတ်ရမလဲ"
+          ],
+          "allowed_roles": ["*"],
+          "requires_live_data": false,
+          "ui_route": "/admin/security"
+        }
+      ],
+      "procedures": [
+        {
+          "id": "sec-002",
+          "topic": "Reporting a Security Incident",
+          "topic_my": "လုံခြုံရေး ချိုးဖောက်မှု သတင်းပို့ခြင်း လုပ်ငန်းစဉ်",
+          "content": "If you suspect credential exposure or unauthorized access, immediately revoke the token in Admin Settings and open a HIGH priority IT support ticket.",
+          "content_my": "Credential ပေါက်ကြားမှု သို့မဟုတ် ခွင့်ပြုချက်မဲ့ ဝင်ရောက်မှု တွေ့ရှိပါက Admin Settings တွင် token ကို ချက်ချင်း ပယ်ဖျက်ပြီး HIGH priority IT support ticket ဖွင့်ပါ။",
+          "tags": ["incident", "breach", "revoke", "ticket", "ပေါက်ကြားမှု", "သတင်းပို့"],
+          "question_variants": [
+            "How do I report a security incident?",
+            "What should I do if an API key is leaked?"
+          ],
+          "allowed_roles": ["*"],
+          "requires_live_data": false,
+          "ui_route": "/admin/audit-logs"
+        }
+      ],
+      "sops": [],
+      "tips": [],
+      "advice": [],
+      "advice_my": []
+    },
+    "operations": {
+      "title": "Workspace Operations & Knowledge Ingestion",
+      "title_my": "Workspace လုပ်ငန်းလည်ပတ်မှုနှင့် Knowledge ထည့်သွင်းခြင်း",
+      "policies": [],
+      "procedures": [],
+      "sops": [
+        {
+          "id": "ops-001",
+          "topic": "Document Ingestion & Sync SOP",
+          "topic_my": "စာရွက်စာတမ်း ထည့်သွင်းခြင်းနှင့် Sync SOP",
+          "content": "Admins can upload PDF, Markdown, or Text documents or connect Notion, Slack, and Confluence from the Knowledge Base console. Documents are chunked with Myanmar Unicode awareness and indexed in pgvector.",
+          "content_my": "Admin များသည် Knowledge Base စာမျက်နှာမှ PDF, Markdown, Text ဖိုင်များ တင်နိုင်သလို Notion, Slack, Confluence တို့ကိုလည်း ချိတ်ဆက် Sync လုပ်နိုင်ပါသည်။",
+          "tags": ["ingest", "upload", "sync", "notion", "confluence", "slack", "စာရွက်စာတမ်း", "ထည့်သွင်း"],
+          "question_variants": [
+            "How do I upload or sync documents to the knowledge base?",
+            "Knowledge base ထဲ စာရွက်စာတမ်း ဘယ်လိုထည့်မလဲ"
+          ],
+          "allowed_roles": ["*"],
+          "requires_live_data": false,
+          "ui_route": "/admin/documents"
+        },
+        {
+          "id": "ops-002",
+          "topic": "MCP Server Integration & HITL Governance SOP",
+          "topic_my": "MCP Server ချိတ်ဆက်ခြင်းနှင့် HITL ထိန်းချုပ်မှု SOP",
+          "content": "External MCP servers configured in Admin -> MCP Hub support read-only auto-execution and Human-in-the-Loop (HITL) approval for mutating actions. Always enable Require User Approval for write tools.",
+          "content_my": "Admin -> MCP Hub တွင် ချိတ်ဆက်ထားသော MCP server များသည် read-only tool များကို အလိုအလျောက် run နိုင်ပြီး ပြင်ဆင်/ဖျက်သိမ်းသည့် write tool များအတွက် Human-in-the-Loop (HITL) အတည်ပြုချက် လိုအပ်ပါသည်။",
+          "tags": ["mcp", "tools", "hitl", "approval", "connector", "အတည်ပြုချက်"],
+          "question_variants": [
+            "How do MCP tools and HITL approval work?",
+            "MCP tool တွေ ဘယ်လိုအလုပ်လုပ်လဲ"
+          ],
+          "allowed_roles": ["*"],
+          "requires_live_data": false,
+          "ui_route": "/admin/mcp"
+        }
+      ],
+      "tips": [],
+      "advice": [],
+      "advice_my": []
+    }
+  },
+  "faqs": [
+    {
+      "id": "faq-001",
+      "question": "How do I create an internal support ticket?",
+      "question_my": "Support ticket ဘယ်လိုဖွင့်ရမလဲ?",
+      "answer": "You can create an IT, HR, or Operations ticket directly from the Support modal or by asking the assistant in Tools mode, which will request your confirmation before submitting.",
+      "answer_my": "Support modal မှတစ်ဆင့်ဖြစ်စေ၊ Tools mode တွင် Assistant ကို ခိုင်းစေ၍ (သင်၏ HITL အတည်ပြုချက်ဖြင့်) ဖြစ်စေ IT, HR, OPS ticket များ ဖွင့်နိုင်ပါသည်။",
+      "domain": "operations",
+      "tags": ["ticket", "support", "helpdesk", "တစ်ကတ်", "အကူအညီ"],
+      "question_variants": [
+        "How can I open a support ticket?",
+        "Support ticket ဘယ်လိုတင်ရမလဲ"
+      ],
+      "allowed_roles": ["*"],
+      "requires_live_data": false,
+      "ui_route": "/chat"
+    },
+    {
+      "id": "faq-002",
+      "question": "Where can I check workspace usage and billing quota?",
+      "question_my": "Workspace အသုံးပြုမှုနှင့် Billing quota ဘယ်မှာစစ်ဆေးနိုင်လဲ?",
+      "answer": "Workspace Administrators can view monthly query quotas, token usage, and subscription plans under Admin -> Billing.",
+      "answer_my": "Workspace Admin များသည် Admin -> Billing စာမျက်နှာတွင် လစဉ် query quota နှင့် token အသုံးပြုမှုများကို စစ်ဆေးနိုင်ပါသည်။",
+      "domain": "operations",
+      "tags": ["billing", "quota", "plan", "usage", "ငွေပေးချေမှု", "ကန့်သတ်ချက်"],
+      "question_variants": [
+        "How do I check my monthly query quota?",
+        "Billing နဲ့ quota ဘယ်မှာကြည့်ရမလဲ"
+      ],
+      "allowed_roles": ["ADMIN"],
+      "requires_live_data": false,
+      "ui_route": "/admin/billing"
+    }
+  ]
+}

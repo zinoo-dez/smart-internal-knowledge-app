@@ -21,7 +21,7 @@ export class ChatMessageDto implements ChatMessage {
 
   @IsString()
   @IsNotEmpty()
-  @MaxLength(16000)
+  @MaxLength(4000)
   content!: string;
 }
 

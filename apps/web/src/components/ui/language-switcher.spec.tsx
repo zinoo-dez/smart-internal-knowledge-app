@@ -11,6 +11,7 @@ function LanguageProbe() {
     <div>
       <span data-testid="lang-code">{language}</span>
       <span data-testid="nav-assistant">{t.navAssistant}</span>
+      <span data-testid="welcome-title">{t.chatWelcomeTitle}</span>
       <LanguageSwitcher />
     </div>
   );
@@ -41,7 +42,8 @@ describe('LanguageSwitcher & LanguageContext', () => {
     expect(myButton).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('lang-code')).toHaveTextContent('my');
     expect(window.localStorage.getItem('knowledge_assistant_lang')).toBe('my');
-    expect(screen.getByTestId('nav-assistant')).not.toHaveTextContent('AI Assistant');
+    expect(screen.getByTestId('nav-assistant')).toHaveTextContent('AI Assistant');
+    expect(screen.getByTestId('welcome-title')).not.toHaveTextContent('How can I help you today?');
   });
 
   it('restores saved Myanmar preference from localStorage on initial render', () => {

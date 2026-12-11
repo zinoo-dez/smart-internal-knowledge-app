@@ -146,4 +146,24 @@ describe('ChatMessageList', () => {
     fireEvent.click(toggleBtn);
     expect(doneProps.onToggleToolAccordion).toHaveBeenCalledWith('a-done');
   });
+
+  it('renders Tier 1 OKF badge and clickable ui_route navigation chips', () => {
+    const okfMessages: ChatMessage[] = [
+      {
+        id: 'a-okf',
+        role: 'assistant',
+        content: 'Employees get 14 days annual leave.',
+        tier: 'okf',
+        confidence: 0.95,
+        uiSources: [
+          { id: 'hr-001', title: 'Annual Leave Policy', ui_route: '/admin/documents' },
+        ],
+      },
+    ];
+
+    renderMessageList(okfMessages);
+    expect(screen.getByTestId('ai-tier-badge')).toHaveTextContent('OKF Instant');
+    const navLink = screen.getByRole('link', { name: /Annual Leave Policy/i });
+    expect(navLink).toHaveAttribute('href', '/admin/documents');
+  });
 });
