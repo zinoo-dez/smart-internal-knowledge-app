@@ -40,6 +40,9 @@ jobs:
       - name: Generate Prisma Client
         run: npm run db:generate --workspace=@knowledge/database
 
+      - name: Build Shared Contracts
+        run: npm run build --workspace=@knowledge/shared
+
       - name: Validate OKF Knowledge Base
         run: npm run okf:validate --workspace=@knowledge/api
 

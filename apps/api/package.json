@@ -11,8 +11,8 @@
     "test:watch": "vitest",
     "test:cov": "vitest run --coverage",
     "typecheck": "tsc --noEmit",
-    "okf:validate": "ts-node-dev --transpile-only src/scripts/okf-cli.ts validate",
-    "okf:sync": "ts-node-dev --transpile-only src/scripts/okf-cli.ts sync"
+    "okf:validate": "ts-node --transpile-only src/scripts/okf-cli.ts validate",
+    "okf:sync": "ts-node --transpile-only src/scripts/okf-cli.ts sync"
   },
   "dependencies": {
     "@clerk/backend": "^3.30.0",
